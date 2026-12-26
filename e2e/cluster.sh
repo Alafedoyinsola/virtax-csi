@@ -1,7 +1,8 @@
-# Sourced by the Kubernetes tests, with nodes and memory set: k3s nodes that are virtax machines, and the driver on them.
+# Sourced by the Kubernetes tests, with nodes and memory set, and in "on" the workers for some of them: k3s nodes that are virtax machines, and the driver on them.
 image=ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
 snapshotter=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1
 declare -A node
+[ -n "${on+x}" ] || on=()
 kube() { vx machine exec "${node[1]}" -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl "$@"; }
 apply() { vx machine exec "${node[1]}" --input -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl apply -f - >/dev/null; }
 give_up() {
@@ -23,7 +24,7 @@ for n in $(seq "$nodes"); do
   disk=$(vx disk copy "$base" --name "node-$n-boot" --json | id); vx disk wait "$disk" >/dev/null
   if [ $n = 1 ]; then run="server --disable traefik,metrics-server,servicelb,local-storage --disable-helm-controller"
   else run="agent --server https://10.64.7.11:6443"; fi
-  node[$n]=$(vx machine create "$disk" --name "node-$n" --label csi.virtax.dev/cluster=demo --cpus 2 --memory "$memory" --net "eth0=$net:10.64.7.1$n" \
+  node[$n]=$(vx machine create "$disk" --name "node-$n" ${on[$n]:+--on "${on[$n]}"} --label csi.virtax.dev/cluster=demo --cpus 2 --memory "$memory" --net "eth0=$net:10.64.7.1$n" \
     --wait --json --command /bin/sh --command -c -- "$prepare exec k3s $run --token $secret --node-name node-$n" | id)
 done
 t=$(now)
