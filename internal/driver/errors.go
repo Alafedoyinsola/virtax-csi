@@ -25,6 +25,8 @@ func said(doing string, err error) error {
 	return status.Errorf(code, "%s: virtax says: %s", doing, refused.Message())
 }
 
-func wrong(format string, args ...any) error { return status.Errorf(codes.InvalidArgument, format, args...) }
+func wrong(format string, args ...any) error {
+	return status.Errorf(codes.InvalidArgument, format, args...)
+}
 
 func busy(id string) error { return status.Errorf(codes.Aborted, "another call is working on %s", id) }

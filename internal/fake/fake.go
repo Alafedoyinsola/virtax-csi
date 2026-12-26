@@ -123,8 +123,8 @@ func (v *Virtax) AddMachine(name string, labels map[string]string) string {
 	return id
 }
 
-// Stop stops a machine, or only asks for it when the worker does not answer.
-func (v *Virtax) Stop(id string, done bool) {
+// Halt stops a machine, or only asks for it when the worker does not answer.
+func (v *Virtax) Halt(id string, done bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.machines[id].Wanted = machine.Phase_PHASE_STOPPED
@@ -171,6 +171,9 @@ func (v *Virtax) addDisk(size uint64, as *machine.Described) *machine.Disk {
 	v.disks[made.GetId()] = made
 	return made
 }
+
+// Sneak makes a disk just before the call that Before is asked about. Only Before may use it.
+func (v *Virtax) Sneak(size uint64, as *machine.Described) string { return v.addDisk(size, as).GetId() }
 
 func (v *Virtax) disk(id string) (*machine.Disk, error) {
 	if found := v.disks[id]; found != nil {

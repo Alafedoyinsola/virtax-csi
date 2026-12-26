@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Alafedoyinsola/virtax-csi/internal/fake"
-	"github.com/Alafedoyinsola/virtax-csi/internal/pb/control/disk"
 	"github.com/Alafedoyinsola/virtax-csi/internal/pb/machine"
 	"github.com/Alafedoyinsola/virtax-csi/internal/virtax"
 )
@@ -122,25 +121,20 @@ func TestAnAnswerThatGotLostMakesNoSecondDisk(t *testing.T) {
 
 func TestTwoControllersAgreeOnTheOlderDisk(t *testing.T) {
 	v, c := start(t)
-	// While this one makes its disk, another controller makes one too.
-	raced := false
+	labels := map[string]string{virtax.LabelCluster: here, labelKind: kindVolume, labelKey: key(here, kindVolume, "a")}
+	older := ""
 	v.Before = func(call string) error {
-		if call == "Create" && !raced {
-			raced = true
-			return fake.Refusal(codes.FailedPrecondition, "not yet", &machine.NotReady{})
+		// After this controller looked for the disk, and before it makes one, another controller makes it.
+		if call == "Create" {
+			older = v.Sneak(gib, described("a", labels))
 		}
 		return nil
 	}
-	name := key(here, kindVolume, "a")
-	first, err := c.API.Disks.Create(t.Context(), &disk.CreateRequest{})
-	if err == nil {
-		t.Fatalf("made %s", first.GetId())
+	if got := create(t, c, ask("a", gib)); got.GetVolumeId() != older {
+		t.Fatalf("got %s, the older is %s", got.GetVolumeId(), older)
 	}
-	labels := map[string]string{virtax.LabelCluster: here, labelKind: kindVolume, labelKey: name}
-	older, _ := c.API.Disks.Create(t.Context(), &disk.CreateRequest{Size: gib, Described: described("a", labels)})
-	younger, _ := c.API.Disks.Create(t.Context(), &disk.CreateRequest{Size: gib, Described: described("a", labels)})
-	if got := create(t, c, ask("a", gib)); got.GetVolumeId() != older.GetId() {
-		t.Fatalf("got %s, the older is %s, the younger %s", got.GetVolumeId(), older.GetId(), younger.GetId())
+	if all := v.Disks(); len(all) != 1 {
+		t.Fatalf("%d disks are left", len(all))
 	}
 }
 
@@ -178,9 +172,9 @@ func TestADiskIsOnlyTakenFromAMachineThatIsSurelyStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	code(t, publish(c, id, "node-2"), codes.FailedPrecondition)
-	v.Stop(first, false) // asked to stop, and perhaps still writing
+	v.Halt(first, false) // asked to stop, and perhaps still writing
 	code(t, publish(c, id, "node-2"), codes.FailedPrecondition)
-	v.Stop(first, true)
+	v.Halt(first, true)
 	if err := publish(c, id, "node-2"); err != nil {
 		t.Fatal(err)
 	}
