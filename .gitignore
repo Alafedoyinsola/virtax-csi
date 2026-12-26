@@ -3,3 +3,4 @@ SHA256SUMS
 cluster.toml
 .virtax-state/
 results/
+.bin/
