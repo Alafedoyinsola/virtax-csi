@@ -8,7 +8,8 @@ patience=400 nodes=3 memory=2560M on=([1]=worker-0 [2]=worker-0 [3]=worker-1)
 . "$(dirname "$0")/cluster.sh"
 . "$(dirname "$0")/writing.sh"
 server() { vx machine get "${node[$1]}" | awk '/Worker:/ { print $2; exit }'; }
-is "The nodes' servers" "worker-0 worker-0 worker-1" "$(server 1) $(server 2) $(server 3)"
+at="$(server 1) $(server 2) $(server 3)"
+[ "$at" = "worker-0 worker-0 worker-1" ] && pass "The nodes' servers" "$at" || give_up "The nodes' servers" "they are on $at"
 volume=$(kube get pvc data-db-0 -o 'jsonpath={.spec.volumeName}'); disk=$(kube get pv "$volume" -o 'jsonpath={.spec.csi.volumeHandle}')
 has() { vx machine get "${node[$1]}" --json | grep -q "$disk"; }
 has 3 && pass "The volume is plugged into node-3" "$disk" || fail "The volume is plugged into node-3" "it is not"
@@ -27,9 +28,9 @@ not_ready() { [ "$(kube get node node-3 -o 'jsonpath={.status.conditions[?(@.typ
 phases() { vx machine get "${node[3]}" --json | jq -r '"\(.phase), wanted \(.wanted)"'; }
 pod() { kube get pod db-0 -o 'jsonpath={.metadata.uid} on {.spec.nodeName}, restarts: {.status.containerStatuses[0].restartCount}'; }
 left_alone() { # what, for how many seconds: looks again and again that nobody has touched the node, the pod or the volume
-  local end=$(($(now) + $2 * 1000)) looks=0 bad=""
+  local end=$(($(now) + $2 * 1000)) looks=0 bad="" taints at
   while [ "$(now)" -lt "$end" ]; do
-    local taints at; taints=$(kube get node node-3 -o 'jsonpath={.metadata.name} {.spec.taints[*].key}'); at=$(where)
+    taints=$(kube get node node-3 -o 'jsonpath={.metadata.name} {.spec.taints[*].key}'); at=$(where)
     [[ $taints = node-3* ]] || { sleep 1; continue; } # Kubernetes did not answer: this look does not count
     [[ $taints != *out-of-service* ]] || bad+="the node is given up; "
     [ "$at" = node-3 ] || bad+="the pod is on '$at'; "

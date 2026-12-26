@@ -2,7 +2,7 @@
 image=ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
 snapshotter=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1
 declare -A node
-[ -n "${on+x}" ] || on=()
+declare -p on >/dev/null 2>&1 || on=()
 patience=${patience:-120} # seconds, for each step of the setup
 fetch() { curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 "$@"; }
 kube() { vx machine exec "${node[1]}" -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl "$@"; }

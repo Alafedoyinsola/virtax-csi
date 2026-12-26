@@ -57,7 +57,7 @@ survive() { # how it dies, node number, what to do to the machine
 back() { # node number
   vx machine start "${node[$1]}" >/dev/null
   untainted() { [ -z "$(kube get node "node-$1" -o 'jsonpath={.spec.taints}')" ] && kube wait --for=condition=Ready "node/node-$1" --timeout=1s; }
-  if within 120 untainted "$1"; then pass "node-$1 is started and takes pods again" ok; else fail "node-$1 is started and takes pods again" "$(kube get node "node-$1" -o 'jsonpath={.spec.taints} {.metadata.annotations}')"; fi
+  if within "$patience" untainted "$1"; then pass "node-$1 is started and takes pods again" ok; else fail "node-$1 is started and takes pods again" "$(kube get node "node-$1" -o 'jsonpath={.spec.taints} {.metadata.annotations}')"; vx machine get "${node[$1]}"; vx machine logs "${node[$1]}" 2>&1 | tail -n 25 | cut -c1-300; kube describe node "node-$1" | sed -n '/^Conditions/,/^Addresses/p'; fi
 }
 
 # The image adds the line that lets others in to pg_hba.conf with a plain >>, once, and flushes it never. A power cut soon
