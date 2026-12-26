@@ -26,12 +26,13 @@ that inserts one row after the other, and `vx machine stop --force` on the datab
 
 | | The database answers again |
 |-|-|
-| With this driver's failover | after 11.3 to 16.7 s, in six runs ([11.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944283188), [12.0](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51945542395), [12.2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51943342077), [12.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944931785), [14.5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51941739581), [16.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700926)) |
+| With this driver's failover | after 11.3 to 16.7 s, in 7 runs ([11.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944283188), [12.0](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51945542395), [12.2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51943342077), [12.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944931785), [14.5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51941739581), [14.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700917), [16.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700926)) |
 | Kubernetes alone (`--failover-after=0s`) | not within 480 s; the pod is still `Terminating` |
 
-No row that the database had confirmed was lost, in the five of these runs that could compare them; the largest had
+No row that the database had confirmed was lost, in the six of these runs that could compare them; the largest had
 11,171. (In the run of 14.5 s the comparison could not read the table and failed. That was the test's fault, and is
-mended.) About 5 s of the time is the wait in step 1, and most of the rest is PostgreSQL starting on the other node.
+mended.) About 5 s of the time is the wait in step 1, and most of the rest is the
+pod starting on the other node.
 
 If the node's kernel crashes instead, virtax boots the machine again, and the database comes back on the same node
 (after 28 to 31 s in the same test). That is virtax's doing, not failover's.
