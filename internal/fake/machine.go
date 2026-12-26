@@ -45,6 +45,19 @@ func (m *Machine) Mounted(path string) (string, error) {
 	return m.mounts[path], nil
 }
 
+// Same are the other paths of the device at a path.
+func (m *Machine) Same(path string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var others []string
+	for other, device := range m.mounts {
+		if other != path && device == m.mounts[path] {
+			others = append(others, other)
+		}
+	}
+	return others, nil
+}
+
 func (m *Machine) put(from, to string, options []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

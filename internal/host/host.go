@@ -68,6 +68,32 @@ func (h *Host) Mounted(path string) (string, error) {
 	return device, nil
 }
 
+// Same are the other paths that show what is mounted at a path: the file system's root, or the device's file.
+func (h *Host) Same(path string) ([]string, error) {
+	mounts, err := mount.ParseMountInfo("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return same(mounts, path), nil
+}
+
+func same(mounts []mount.MountInfo, path string) []string {
+	at := -1
+	for n, one := range mounts {
+		if one.MountPoint == path {
+			at = n
+		}
+	}
+	var others []string
+	for _, one := range mounts {
+		if at >= 0 && one.MountPoint != path &&
+			one.Major == mounts[at].Major && one.Minor == mounts[at].Minor && one.Root == mounts[at].Root {
+			others = append(others, one.MountPoint)
+		}
+	}
+	return others
+}
+
 // Format mounts the disk. It makes a file system only on a disk that holds nothing at all.
 func (h *Host) Format(device, path, fileSystem string, options []string) error {
 	if err := os.MkdirAll(path, 0o750); err != nil {

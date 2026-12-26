@@ -21,6 +21,7 @@ const blockFile = "device"
 type Machine interface {
 	Device(ctx context.Context, serial string) (string, error)
 	Mounted(path string) (device string, err error)
+	Same(path string) (others []string, err error)
 	Format(device, path, fileSystem string, options []string) error
 	Grow(device, path string) error
 	Bind(from, to string, device bool, options []string) error
@@ -151,11 +152,11 @@ func (n *Node) NodePublishVolume(_ context.Context, request *csi.NodePublishVolu
 	if id == "" || to == "" {
 		return nil, wrong("a volume and a target path have to be given")
 	}
-	if from == "" {
-		return nil, status.Error(codes.FailedPrecondition, "the volume has to be staged first")
-	}
 	if err := supported([]*csi.VolumeCapability{request.GetVolumeCapability()}); err != nil {
 		return nil, err
+	}
+	if from == "" {
+		return nil, status.Error(codes.FailedPrecondition, "the volume has to be staged first")
 	}
 	release, ok := n.locks.take(id)
 	if !ok {
@@ -179,6 +180,16 @@ func (n *Node) NodePublishVolume(_ context.Context, request *csi.NodePublishVolu
 	}
 	if on != "" {
 		return &csi.NodePublishVolumeResponse{}, nil
+	}
+	if request.GetVolumeCapability().GetAccessMode().GetMode() == csi.VolumeCapability_AccessMode_SINGLE_NODE_SINGLE_WRITER {
+		// Asked of the kernel and not remembered, so that it holds after this program was started again.
+		others, err := n.Machine.Same(from)
+		if err != nil {
+			return nil, failed("reading the mounts", err)
+		}
+		if len(others) > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition, "%s is for one pod, and is at %s", id, others[0])
+		}
 	}
 	options := request.GetVolumeCapability().GetMount().GetMountFlags()
 	if request.GetReadonly() {
