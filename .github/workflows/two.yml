@@ -1,0 +1,30 @@
+name: two servers
+# virtax on two servers, both on one runner: the runner itself, and a virtual machine in it.
+on:
+  push:
+    branches: [multi]
+    paths: [scripts/install-two.sh, spike/two.sh, .github/workflows/two.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: two-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/install-two.sh
+      - run: bash spike/two.sh
+      - name: logs
+        if: failure()
+        run: |
+          sudo tail -n 30 /var/log/worker-1.log | cut -c1-200 || true
+          sudo journalctl --no-pager -n 40 -u virtax-worker -u virtax-storage -u virtax-control | cut -c1-300 || true
+          timeout 20 ssh -o ConnectTimeout=5 ubuntu@10.9.0.21 'sudo journalctl --no-pager -n 50 -u virtax-worker -u virtax-storage | cut -c1-300; free -h' || true
+          free -h; df -h /
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: two, path: results/, if-no-files-found: ignore }

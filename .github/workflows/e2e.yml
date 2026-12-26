@@ -3,7 +3,7 @@ name: e2e
 on:
   push:
     branches: ["**"]
-    paths: ["**.go", go.*, Dockerfile, deploy/**, e2e/**, scripts/install-*, .github/workflows/e2e.yml]
+    paths: ["**.go", go.*, Dockerfile, deploy/**, e2e/**, scripts/install-virtax.sh, scripts/install-broker.sh, .github/workflows/e2e.yml]
   workflow_dispatch:
 permissions:
   contents: read
