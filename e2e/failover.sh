@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # A node dies under a database that is being written to. How long until it answers again, and is anything lost?
+# With ALONE=1 the driver's failover is off, to see what Kubernetes does alone.
 set -Euo pipefail
 . "$(dirname "$0")/../spike/lib.sh"
 nodes=3 memory=2560M
@@ -77,6 +78,7 @@ why() { # Goes the way from the writer to the database step by step.
   local at; at=$(kube get pod db-0 -o 'jsonpath={.status.podIP}')
   echo "-- the writer: rows, last refusals, processes"; kube exec writer -- sh -c 'wc -l /acknowledged; tail -n 2 /acknowledged; wc -l /refused; tail -n 6 /refused; ps -o pid,ppid,stat,args'
   echo "-- inside the database"; kube exec db-0 -- psql -U postgres -c 'select count(*), max(n) from t' -c 'select pid, state, wait_event_type, wait_event, query from pg_stat_activity where client_addr is not null'
+  echo "-- whom it lets in"; rule; echo
   echo "-- it can write"; kube exec db-0 -- timeout 10 psql -U postgres -c 'insert into t values (-1) on conflict do nothing'
   echo "-- from the writer, to the pod $at and to the service"
   kube exec writer -- sh -c "timeout 5 psql -h $at -U postgres -Atc 'select 1' 2>&1; echo exit \$?; timeout 5 psql -h \$DB_SERVICE_HOST -U postgres -Atc 'select 1' 2>&1; echo exit \$?; ping -c 2 -W 1 $at"
@@ -107,6 +109,21 @@ back() { # node number
   untainted() { [ -z "$(kube get node "node-$1" -o 'jsonpath={.spec.taints}')" ] && kube wait --for=condition=Ready "node/node-$1" --timeout=1s; }
   if within 120 untainted "$1"; then pass "node-$1 is started and takes pods again" ok; else fail "node-$1 is started and takes pods again" "$(kube get node "node-$1" -o 'jsonpath={.spec.taints} {.metadata.annotations}')"; fi
 }
+
+# The image adds the line that lets others in to pg_hba.conf with a plain >>, once, and flushes it never. A power cut soon
+# after loses it, on any disk, and then the database refuses everybody. What the database itself commits needs no help.
+rule() { kube exec db-0 -- grep -c '^host all all all' /data/db/pg_hba.conf | tr -d '\r\n'; }
+is "The database lets others in" 1 "$(rule)"
+kube exec db-0 -- sync
+
+if [ -n "${ALONE:-}" ]; then
+  say "the machine is killed, and Kubernetes is alone"
+  before=$(written); t=$(now); vx machine stop "${node[3]}" --force >/dev/null
+  if within 480 beyond $((before + 100)); then note "Kubernetes alone: the database answers again" "after about $((($(now) - t) / 1000)) s"
+  else note "Kubernetes alone: the database answers again" "not within 480 s"; fi
+  note "Its pod" "$(kube get pod db-0 -o wide --no-headers | tr -s ' ')"
+  finish; exit
+fi
 
 survive "The machine is killed" 3 vx machine stop "${node[3]}" --force
 back 3

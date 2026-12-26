@@ -15,11 +15,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ part: sanity, cluster: sanity }, { part: k8s, cluster: demo }, { part: failover, cluster: demo }]
-    name: ${{ matrix.part }}
+        include: [{ part: sanity, cluster: sanity }, { part: k8s, cluster: demo }, { part: failover, cluster: demo }, { part: failover, cluster: demo, alone: "1" }]
+    name: ${{ matrix.part }}${{ matrix.alone && ', Kubernetes alone' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0" }
+    env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0", ALONE: "${{ matrix.alone }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

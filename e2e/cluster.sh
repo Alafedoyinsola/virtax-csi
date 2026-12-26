@@ -34,7 +34,8 @@ say "the driver"
 for n in $(seq "$nodes"); do docker save "$image" | vx machine exec "${node[$n]}" --input -- ctr -n k8s.io images import - >/dev/null & done; wait
 for crd in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do curl -fsSL "$snapshotter/client/config/crd/snapshot.storage.k8s.io_$crd.yaml"; echo; echo ---; done | apply
 for part in rbac-snapshot-controller setup-snapshot-controller; do curl -fsSL "$snapshotter/deploy/kubernetes/snapshot-controller/$part.yaml"; echo; echo ---; done | sed 's/replicas: 2/replicas: 1/' | apply
-apply < deploy/virtax-csi.yaml
+after=5s; [ -z "${ALONE:-}" ] || after=0s
+sed "s/--failover-after=5s/--failover-after=$after/" deploy/virtax-csi.yaml | apply
 apply <<Y
 { apiVersion: v1, kind: Secret, metadata: { name: virtax, namespace: virtax-csi }, stringData: { cluster: demo, token: $(cat .token) } }
 ---
