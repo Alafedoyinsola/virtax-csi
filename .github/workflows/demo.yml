@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg fonts-dejavu-core >/dev/null
           curl -fsSLo agg "$AGG" && echo "$AGG_SHA256  agg" | sha256sum -c && chmod +x agg
-          ./agg --font-family "DejaVu Sans Mono" --font-size 28 --idle-time-limit 3 --last-frame-duration 3 --fps-cap 15 results/demo.cast results/demo.gif
+          ./agg --font-family "DejaVu Sans Mono" --font-size 32 --idle-time-limit 3 --last-frame-duration 3 --fps-cap 15 results/demo.cast results/demo.gif
           ffmpeg -v error -y -i results/demo.gif -vf "fps=15,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x121314" -c:v libx264 -crf 20 -pix_fmt yuv420p -movflags +faststart results/demo.mp4
           rm results/demo.gif; ls -l results
           seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 results/demo.mp4); echo "the video has $seconds s"

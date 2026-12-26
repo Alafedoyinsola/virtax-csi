@@ -2,7 +2,7 @@
 """Runs a command in a terminal and writes what it shows, and when, as an asciicast. usage: record.py FILE COMMAND..."""
 import codecs, fcntl, json, os, pty, struct, sys, termios, time
 
-COLUMNS, ROWS = 104, 28
+COLUMNS, ROWS = 92, 23
 child, terminal = pty.fork()
 if child == 0:
     os.environ["TERM"] = "xterm-256color"

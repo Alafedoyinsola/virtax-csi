@@ -7,9 +7,9 @@ kubectl() { vx machine exec "${node[1]}" -- env KUBECONFIG=/etc/rancher/k3s/k3s.
 apply() { vx machine exec "${node[1]}" --input -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl apply -f -; }
 bold=$'\e[1m' dim=$'\e[2m' green=$'\e[32m' red=$'\e[31m' yellow=$'\e[33m' cyan=$'\e[36m' off=$'\e[0m'
 scene() { printf '\e[2J\e[H%s%s%s\n\n' "$bold$cyan" "$1" "$off"; }
-tell() { printf '%s\n' "$1"; sleep "$(awk -v n="${#1}" 'BEGIN { print 0.5 + n * 0.035 }')"; }
-type_out() { printf '\n%s$%s ' "$green" "$off"; local i; for ((i = 0; i < ${#1}; i++)); do printf %s "${1:i:1}"; sleep 0.015; done; }
-run() { type_out "$1"; echo; eval "$1"; sleep "${2:-1.5}"; } # types a command, and runs it
+tell() { printf '%s\n' "$1"; sleep "$(awk -v n="${#1}" 'BEGIN { print 0.8 + n * 0.045 }')"; }
+type_out() { printf '%s$%s ' "$green" "$off"; local i; for ((i = 0; i < ${#1}; i++)); do printf %s "${1:i:1}"; sleep 0.015; done; }
+run() { type_out "$1"; echo; eval "$1"; echo; sleep "${2:-1.5}"; } # types a command, and runs it
 die() { echo "$red$1$off"; exit 1; }
 
 scene "virtax-csi: Kubernetes volumes that are virtax disks"
@@ -17,20 +17,21 @@ tell "Kubernetes pods need volumes that outlive them, and that follow them to an
 tell "This driver makes them from virtax disks, for clusters whose nodes are virtax machines."
 tell "And when a node's machine dies, it brings its databases back in seconds."
 echo
-tell "${dim}A real run on a GitHub runner. Waits over 3 s are shortened, but not while a clock runs.$off"
+tell "${dim}A real run on a GitHub runner. Waits over 3 s are cut short, but never the clock.$off"
 
 scene "1. The nodes are virtax machines"
 run "vx machine list" 2.5
 run "kubectl get nodes" 2.5
 
 scene "2. A claim becomes a virtax disk"
-claim='{ apiVersion: v1, kind: PersistentVolumeClaim, metadata: { name: data }, spec: { storageClassName: virtax,
-  accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } } }'
+claim='{ apiVersion: v1, kind: PersistentVolumeClaim, metadata: { name: data },
+  spec: { storageClassName: virtax, accessModes: [ReadWriteOnce],
+    resources: { requests: { storage: 1Gi } } } }'
 pod='{ apiVersion: v1, kind: Pod, metadata: { name: app }, spec: { nodeSelector: { kubernetes.io/hostname: node-2 }, terminationGracePeriodSeconds: 0,
   containers: [{ name: app, image: "docker.io/library/alpine:3.22", command: [sleep, "9999"], volumeMounts: [{ name: v, mountPath: /data }] }],
   volumes: [{ name: v, persistentVolumeClaim: { claimName: data } }] } }'
-tell "$dim$claim$off"
-run 'printf "%s\n---\n%s" "$claim" "$pod" | apply' 0
+tell "$dim$claim$off"; echo
+run 'printf "%s\n---\n%s" "$claim" "$pod" | apply   # and a pod that uses it' 0
 run 'kubectl wait --for=condition=Ready pod/app --timeout=90s' 0.5
 run 'kubectl exec app -- df -h /data' 1.5
 tell "The disk was plugged into the running machine, found by its serial number, and formatted."
@@ -45,20 +46,22 @@ snap='{ apiVersion: snapshot.storage.k8s.io/v1, kind: VolumeSnapshot, metadata: 
   source: { persistentVolumeClaimName: data } } }'
 run 'echo "$snap" | apply' 0
 run "kubectl wait --for=jsonpath='{.status.readyToUse}'=true volumesnapshot/snap --timeout=60s" 0.5
-run 'kubectl get volumesnapshot snap' 1.5
+run 'kubectl get volumesnapshot snap -o custom-columns=READY:.status.readyToUse' 1.5
 tell "A snapshot is a copy-on-write copy in virtax: it does not stop the pod."
 
 scene "4. virtax's API key never enters Kubernetes"
-tell "That key can do everything. So the driver has only a token, and talks to a broker inside virtax."
-tell "The broker asks virtax which machine is calling, and shows it this cluster's disks and nothing else."
+tell "That key can do everything. So the driver has only a token, and talks to a broker"
+tell "inside virtax, which keeps the key."
+tell "The broker asks virtax which machine is calling,"
+tell "and shows it this cluster's disks and nothing else."; echo
 key=$(printf %s "$VIRTAX_API_KEY" | base64 -w0)
 run 'kubectl get secrets -A -o json | grep -c "$key"   # how many Secrets have it' 2.5
 
 scene "5. A node dies under a database"
 tell "PostgreSQL runs on node-3. A client on node-1 inserts one row after the other,"
-tell "and notes each one that the database confirmed."
-run 'kubectl get pods -o wide' 2.5
-tell "Now the database's machine is killed, as if its power were cut."
+tell "and notes each one that the database confirmed."; echo
+run 'kubectl get pods -o custom-columns=POD:.metadata.name,NODE:.spec.nodeName,IS:.status.phase' 2.5
+tell "Now the database's machine is killed, as if its power were cut."; echo
 volume=$(kubectl get pvc data-db-0 -o 'jsonpath={.spec.volumeName}')
 disk=$(kubectl get pv "$volume" -o 'jsonpath={.spec.csi.volumeHandle}')
 state() { # what Kubernetes says, in one go: rows, the taint, the pod's node, whether it is ready
@@ -100,7 +103,7 @@ done
 sleep 4
 
 scene "6. Is anything lost?"
-tell "Every row that the client noted is looked for in the database, on its new node."
+tell "Every row that the client noted is looked for in the database, on its new node."; echo
 cat > /tmp/compare <<'S'
 cut -d" " -f1 /acknowledged | sort > /noted
 for try in 1 2 3 4 5; do
