@@ -6,6 +6,10 @@ machines. When a node's machine dies, its volumes and pods are moved to another 
 It is a [CSI](https://github.com/container-storage-interface/spec) driver: volumes are made, grown while in use,
 snapshotted, restored, cloned and moved between nodes, as file systems (ext4) or raw blocks.
 
+**[Watch the demo](https://github.com/Alafedoyinsola/virtax-csi/blob/main/docs/demo.mp4)** (2:12): a node is killed under
+a database, with a clock running. It was [recorded](.github/workflows/demo.yml) on a real virtax by
+[`e2e/scenes.sh`](e2e/scenes.sh).
+
 ## When a node dies
 
 A node that says nothing may be dead or only cut off. If it still writes to a volume, mounting that volume elsewhere
@@ -31,8 +35,8 @@ that inserts one row after the other, and `vx machine stop --force` on the datab
 
 No row that the database had confirmed was lost, in the six of these runs that could compare them; the largest had
 11,171. (In the run of 14.5 s the comparison could not read the table and failed. That was the test's fault, and is
-mended.) About 5 s of the time is the wait in step 1, and most of the rest is the
-pod starting on the other node.
+mended.) About 5 s of the time is the wait in step 1, and most of the rest is the pod
+starting on the other node.
 
 If the node's kernel crashes instead, virtax boots the machine again, and the database comes back on the same node
 (after 28 to 31 s in the same test). That is virtax's doing, not failover's.
