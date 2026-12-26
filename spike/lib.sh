@@ -22,4 +22,6 @@ within() { local s=$1 end; shift; end=$(($(now) + s * 1000)); until "$@" >/dev/n
 find_dev='for b in /sys/block/vd*; do [ "$(cat $b/serial 2>/dev/null)" = "$1" ] && { echo /dev/${b##*/}; exit 0; }; done; exit 1'
 dev() { vx machine exec "$1" -- sh -c "$find_dev" sh "$2" | tr -d '\r\n'; }
 gone() { ! dev "$1" "$2"; }
+# How many disks there are, or how many with this label. Fails loudly when the list cannot be read.
+disks() { vx disk list --json | jq --arg label "${1:-}" '[.. | objects | select((.id? // "" | tostring | startswith("dsk_")) and ($label == "" or any((.labels // {}) | to_entries[]; "\(.key)=\(.value)" == $label)))] | length'; }
 finish() { cat "$table" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; say "$bad failed"; [ "$bad" = 0 ]; }

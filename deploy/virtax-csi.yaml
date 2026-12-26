@@ -38,7 +38,8 @@ rules:
   - { apiGroups: [""], resources: [persistentvolumes], verbs: [get, list, watch, create, patch, update, delete] }
   - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, watch, update, patch] }
   - { apiGroups: [""], resources: [persistentvolumeclaims/status], verbs: [update, patch] }
-  - { apiGroups: [""], resources: [nodes, pods], verbs: [get, list, watch] }
+  - { apiGroups: [""], resources: [nodes], verbs: [get, list, watch, update] } # update and delete are for failover
+  - { apiGroups: [""], resources: [pods], verbs: [get, list, watch, delete] }
   - { apiGroups: [""], resources: [events], verbs: [get, list, watch, create, update, patch] }
   - { apiGroups: [storage.k8s.io], resources: [storageclasses, csinodes, volumeattributesclasses], verbs: [get, list, watch] }
   - { apiGroups: [storage.k8s.io], resources: [volumeattachments], verbs: [get, list, watch, patch] }
@@ -53,42 +54,58 @@ metadata: { name: virtax-csi-controller }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: virtax-csi-controller }
 subjects: [{ kind: ServiceAccount, name: controller, namespace: virtax-csi }]
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: leader, namespace: virtax-csi }
+rules: [{ apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch, create, update, patch, delete] }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: leader, namespace: virtax-csi }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: leader }
+subjects: [{ kind: ServiceAccount, name: controller, namespace: virtax-csi }]
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: controller, namespace: virtax-csi }
 spec:
-  replicas: 1
-  strategy: { type: Recreate }
+  replicas: 2 # on two nodes, for the one that dies may have one of them
   selector: { matchLabels: { app: virtax-csi-controller } }
   template:
     metadata: { labels: { app: virtax-csi-controller } }
     spec:
       serviceAccountName: controller
       priorityClassName: system-cluster-critical
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - { topologyKey: kubernetes.io/hostname, labelSelector: { matchLabels: { app: virtax-csi-controller } } }
       containers:
         - name: driver
           image: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
-          args: [controller, --cluster=$(CLUSTER), --v=2]
+          args: [controller, --cluster=$(CLUSTER), --failover-after=5s, --v=2]
           env:
             - { name: VIRTAX_API, value: 10.64.255.210 } # the broker's address
+            - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
             - { name: CLUSTER, valueFrom: { secretKeyRef: { name: virtax, key: cluster } } }
             - { name: VIRTAX_API_KEY, valueFrom: { secretKeyRef: { name: virtax, key: token } } }
           volumeMounts: [{ name: csi, mountPath: /csi }]
         - name: provisioner
           image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1
-          args: [--csi-address=/csi/csi.sock, --default-fstype=ext4, --timeout=60s]
+          args: [--csi-address=/csi/csi.sock, --default-fstype=ext4, --timeout=60s, --leader-election, --leader-election-lease-duration=6s, --leader-election-renew-deadline=4s, --leader-election-retry-period=1s]
           volumeMounts: [{ name: csi, mountPath: /csi }]
         - name: attacher
           image: registry.k8s.io/sig-storage/csi-attacher:v4.13.1
-          args: [--csi-address=/csi/csi.sock, --timeout=60s]
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election, --leader-election-lease-duration=6s, --leader-election-renew-deadline=4s, --leader-election-retry-period=1s]
           volumeMounts: [{ name: csi, mountPath: /csi }]
         - name: resizer
           image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
-          args: [--csi-address=/csi/csi.sock, --timeout=60s]
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election, --leader-election-lease-duration=6s, --leader-election-renew-deadline=4s, --leader-election-retry-period=1s]
           volumeMounts: [{ name: csi, mountPath: /csi }]
         - name: snapshotter
           image: registry.k8s.io/sig-storage/csi-snapshotter:v8.7.1
-          args: [--csi-address=/csi/csi.sock, --timeout=60s]
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election, --leader-election-lease-duration=6s, --leader-election-renew-deadline=4s, --leader-election-retry-period=1s]
           volumeMounts: [{ name: csi, mountPath: /csi }]
       volumes: [{ name: csi, emptyDir: {} }]
 ---

@@ -9,7 +9,7 @@ vx machine exec "$m" -- apk add -q blkid e2fsprogs e2fsprogs-extra mount umount
 for program in virtax-csi csi-sanity; do
   vx machine exec "$m" --input -- sh -c "cat > /$program && chmod +x /$program" < ".bin/$program"
 done
-before=$(vx disk list --json | jq length)
+before=$(disks); [ "$before" -ge 1 ] || { echo "the boot disk is not counted"; exit 1; }
 set +e
 vx machine exec "$m" --input -- sh -c '
   export VIRTAX_API=10.64.255.210 VIRTAX_API_KEY=$(cat)
@@ -18,7 +18,7 @@ vx machine exec "$m" --input -- sh -c '
   /csi-sanity --csi.endpoint=unix:///csi.sock --csi.testvolumesize=1073741824 --csi.testvolumeexpandsize=2147483648 --ginkgo.no-color' < .token | tee results/sanity.log
 code=${PIPESTATUS[0]}
 set -e
-grep -E '^(Ran|FAIL!|SUCCESS!|ok)' results/sanity.log | while read -r line; do row "$([ "$code" = 0 ] && echo PASS || echo FAIL)" "csi-sanity on real virtax" "$line"; done
+grep -E '^(Ran |FAIL!|SUCCESS!)' results/sanity.log | while read -r line; do row "$([ "$code" = 0 ] && echo PASS || echo FAIL)" "csi-sanity on real virtax" "$line"; done
 [ "$code" = 0 ] || { bad=$((bad + 1)); vx machine exec "$m" -- tail -80 /driver.log; }
-is "Disks left behind" "$before" "$(vx disk list --json | jq length)"
+is "Disks there are, before and after" "$before" "$(disks)"
 finish

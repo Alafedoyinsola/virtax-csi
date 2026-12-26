@@ -1,0 +1,47 @@
+# Sourced by the Kubernetes tests, with nodes and memory set: k3s nodes that are virtax machines, and the driver on them.
+image=ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
+snapshotter=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1
+declare -A node
+kube() { vx machine exec "${node[1]}" -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl "$@"; }
+apply() { vx machine exec "${node[1]}" --input -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl apply -f - >/dev/null; }
+give_up() {
+  fail "$1" "$2"
+  kube get pods,pvc,pv,volumeattachments,volumesnapshots -A -o wide
+  kube get events -A --sort-by=.lastTimestamp | tail -25
+  kube -n virtax-csi logs -l app=virtax-csi-controller --all-containers --prefix --tail=20
+  kube -n virtax-csi logs ds/node -c driver --tail=25
+  finish; exit 1
+}
+ours() { disks csi.virtax.dev/cluster=demo; }
+
+say "$nodes nodes"
+net=$(vx network create --name k8s --json | id)
+base=$(vx disk from-image docker.io/rancher/k3s:v1.37.4-k3s1 --name k3s --json | id); vx disk wait "$base" >/dev/null
+prepare='mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount --make-rshared /; xtables-set-mode.sh -m legacy;'
+secret=$(openssl rand -hex 16)
+for n in $(seq "$nodes"); do
+  disk=$(vx disk copy "$base" --name "node-$n-boot" --json | id); vx disk wait "$disk" >/dev/null
+  if [ $n = 1 ]; then run="server --disable traefik,metrics-server,servicelb,local-storage --disable-helm-controller"
+  else run="agent --server https://10.64.7.11:6443"; fi
+  node[$n]=$(vx machine create "$disk" --name "node-$n" --label csi.virtax.dev/cluster=demo --cpus 2 --memory "$memory" --net "eth0=$net:10.64.7.1$n" \
+    --wait --json --command /bin/sh --command -c -- "$prepare exec k3s $run --token $secret --node-name node-$n" | id)
+done
+t=$(now)
+for n in $(seq "$nodes"); do within 120 kube wait --for=condition=Ready node/node-$n --timeout=5s || give_up "The nodes" "node-$n is not Ready"; done
+pass "$nodes k3s nodes" "$(($(now) - t)) ms"
+
+say "the driver"
+for n in $(seq "$nodes"); do docker save "$image" | vx machine exec "${node[$n]}" --input -- ctr -n k8s.io images import - >/dev/null & done; wait
+for crd in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do curl -fsSL "$snapshotter/client/config/crd/snapshot.storage.k8s.io_$crd.yaml"; echo; echo ---; done | apply
+for part in rbac-snapshot-controller setup-snapshot-controller; do curl -fsSL "$snapshotter/deploy/kubernetes/snapshot-controller/$part.yaml"; echo; echo ---; done | sed 's/replicas: 2/replicas: 1/' | apply
+apply < deploy/virtax-csi.yaml
+apply <<Y
+{ apiVersion: v1, kind: Secret, metadata: { name: virtax, namespace: virtax-csi }, stringData: { cluster: demo, token: $(cat .token) } }
+---
+{ apiVersion: snapshot.storage.k8s.io/v1, kind: VolumeSnapshotClass, metadata: { name: virtax }, driver: csi.virtax.dev, deletionPolicy: Delete }
+Y
+kube -n virtax-csi rollout status ds/node --timeout=120s >/dev/null || give_up "The driver starts" "the node half does not"
+kube -n virtax-csi rollout status deploy/controller --timeout=120s >/dev/null || give_up "The driver starts" "the controller does not"
+within 30 kube get csinode "node-$nodes" -o 'jsonpath={.spec.drivers[0].name}'
+pass "The driver starts" "$(kube -n virtax-csi get pods --no-headers | awk '{print $1, $2}' | tr '\n' ' ')"
+

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# A node dies under a database that is being written to. How long until it answers again, and is anything lost?
+set -Euo pipefail
+. "$(dirname "$0")/../spike/lib.sh"
+nodes=3 memory=2560M
+. "$(dirname "$0")/cluster.sh"
+
+say "a database on node-3, and somebody who writes to it"
+apply <<'Y'
+apiVersion: v1
+kind: Service
+metadata: { name: db }
+spec: { selector: { app: db }, ports: [{ port: 5432 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: db }
+spec:
+  serviceName: db
+  selector: { matchLabels: { app: db } }
+  template:
+    metadata: { labels: { app: db } }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution: # not where Kubernetes itself runs, which stays up here
+            nodeSelectorTerms: [{ matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [node-2, node-3] }] }]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - { weight: 100, preference: { matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [node-3] }] } }
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:17-alpine
+          env:
+            - { name: POSTGRES_PASSWORD, value: test }
+            - { name: PGDATA, value: /data/db }
+          readinessProbe: { exec: { command: [pg_isready, -h, 127.0.0.1, -U, postgres] }, periodSeconds: 1 }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { storageClassName: virtax, accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: writer }
+spec:
+  nodeSelector: { kubernetes.io/hostname: node-1 }
+  containers:
+    - name: writer
+      image: docker.io/library/postgres:17-alpine
+      env: [{ name: PGPASSWORD, value: test }, { name: PGCONNECT_TIMEOUT, value: "1" }]
+      # Notes a number only once the database has said that it is committed. By address: the DNS may be on the dead node.
+      command:
+        - sh
+        - -c
+        - |
+          ask() { timeout 3 psql -h "$DB_SERVICE_HOST" -U postgres -qAtc "$1" 2>/dev/null; }
+          until ask 'create table if not exists t (n int primary key)'; do sleep 0.2; done
+          n=1
+          while :; do
+            if ask "insert into t values ($n) on conflict do nothing"; then echo "$n $(cut -d' ' -f1 /proc/uptime)" >> /acknowledged; n=$((n + 1)); else sleep 0.1; fi
+          done
+Y
+# The other node has the image too, so that what is timed is not a download.
+apply <<'Y'
+{ apiVersion: v1, kind: Pod, metadata: { name: pull }, spec: { restartPolicy: Never, nodeSelector: { kubernetes.io/hostname: node-2 }, containers: [{ name: pull, image: "docker.io/library/postgres:17-alpine", command: ["true"] }] } }
+Y
+kube rollout status statefulset/db --timeout=120s >/dev/null || give_up "A database starts" "it does not"
+kube wait --for=jsonpath='{.status.phase}'=Succeeded pod/pull --timeout=90s >/dev/null || give_up "The image is on both nodes" "it is not"
+written() { kube exec writer -- sh -c 'wc -l < /acknowledged' 2>/dev/null | tr -d '\r\n'; }
+beyond() { [ "$(written)" -gt "$1" ]; }
+where() { kube get pod db-0 -o 'jsonpath={.spec.nodeName}'; }
+within 60 beyond 50 || give_up "Somebody writes to it" "$(written) rows"
+pass "A database starts, and is written to" "on $(where)"
+
+survive() { # how it dies, node number, what to do to the machine
+  local how=$1 dead=$2; shift 2
+  say "$how"
+  is "The database is on the node that is to die" "node-$dead" "$(where)"
+  note "Who looks after the nodes" "$(kube -n virtax-csi get lease virtax-csi-failover -o 'jsonpath={.spec.holderIdentity}') on $(kube -n virtax-csi get pods -o wide --no-headers | awk '/^controller/ { print $1, $7 }' | tr '\n' ' ')"
+  local before; before=$(written)
+  "$@" >/dev/null 2>&1
+  if ! within 240 beyond $((before + 100)); then give_up "$how: it is back" "it is not, after 240 s"; fi
+  local gap; gap=$(kube exec writer -- awk 'NR > 1 && $2 - last > most { most = $2 - last } { last = $2 } END { printf "%.1f", most }' /acknowledged)
+  pass "$how: the database answers again" "after $gap s, on $(where)"
+  # Every number that was acknowledged has to be there.
+  local lost; lost=$(kube exec writer -- sh -c 'cut -d" " -f1 /acknowledged | sort -n > /a; psql -h "$DB_SERVICE_HOST" -U postgres -qAtc "select n from t" | sort -n > /b; sort /a > /sa; sort /b > /sb; comm -23 /sa /sb | wc -l; wc -l < /a' | tr -d '\r' | tr '\n' ' ')
+  is "$how: committed rows lost" 0 "${lost%% *}"
+  note "$how: rows acknowledged so far" "${lost#* }"
+  kube get events --field-selector reason=MachineStopped --no-headers | tail -1
+  kube exec writer -- sh -c ': > /acknowledged' 2>/dev/null
+}
+back() { # node number
+  vx machine start "${node[$1]}" >/dev/null
+  untainted() { [ -z "$(kube get node "node-$1" -o 'jsonpath={.spec.taints}')" ] && kube wait --for=condition=Ready "node/node-$1" --timeout=1s; }
+  if within 120 untainted "$1"; then pass "node-$1 is started and takes pods again" ok; else fail "node-$1 is started and takes pods again" "$(kube get node "node-$1" -o 'jsonpath={.spec.taints} {.metadata.annotations}')"; fi
+}
+
+survive "The machine is killed" 3 vx machine stop "${node[3]}" --force
+back 3
+crash() { vx machine exec "${node[2]}" -- sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo c > /proc/sysrq-trigger'; }
+note "The machine before its kernel crashes" "$(vx machine get "${node[2]}" | grep -E 'Phase')"
+survive "Its kernel crashes" 2 crash
+note "The machine after its kernel crashed" "$(vx machine get "${node[2]}" | grep -E 'Phase|Ended|Waiting' | tr -s ' ')"
+finish
