@@ -95,14 +95,20 @@ survive() { # how it dies, node number, what to do to the machine
   local before; before=$(written)
   "$@" >/dev/null 2>&1
   if ! within 120 beyond $((before + 100)); then why 2>&1; give_up "$how: it is back" "it is not, after 120 s"; fi
-  local gap; gap=$(kube exec writer -- awk 'NR > 1 && $2 - last > most { most = $2 - last } { last = $2 } END { printf "%.1f", most }' /acknowledged)
+  local gap; gap=$(kube exec writer -- awk -v from="$before" 'NR > from && $2 - last > most { most = $2 - last } { last = $2 } END { printf "%.1f", most }' /acknowledged)
   pass "$how: the database answers again" "after $gap s, on $(where)"
-  # Every number that was acknowledged has to be there.
-  local lost; lost=$(kube exec writer -- sh -c 'cut -d" " -f1 /acknowledged | sort -n > /a; psql -h "$DB_SERVICE_HOST" -U postgres -qAtc "select n from t" | sort -n > /b; sort /a > /sa; sort /b > /sb; comm -23 /sa /sb | wc -l; wc -l < /a' | tr -d '\r' | tr '\n' ' ')
-  is "$how: committed rows lost" 0 "${lost%% *}"
-  note "$how: rows acknowledged so far" "${lost#* }"
+  # Every number that was ever acknowledged has to be there. A list that cannot be read is no list without them.
+  local lost; lost=$(kube exec writer -- sh -c '
+    cut -d" " -f1 /acknowledged | sort > /noted
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+      if PGCONNECT_TIMEOUT=5 psql -h "$DB_SERVICE_HOST" -U postgres -qAtc "select n from t" > /there; then
+        sort /there > /sorted; echo "$(comm -23 /noted /sorted | wc -l) of $(wc -l < /noted)"; exit
+      fi
+      sleep 1
+    done; echo unknown' | tr -d '\r')
+  is "$how: committed rows lost, since the start" 0 "${lost%% of *}"
+  note "$how: rows compared" "${lost##* of }"
   kube get events --field-selector reason=MachineStopped --no-headers | tail -1
-  kube exec writer -- sh -c ': > /acknowledged' 2>/dev/null
 }
 back() { # node number
   vx machine start "${node[$1]}" >/dev/null
