@@ -2,7 +2,8 @@
 # Does a virtax disk behave the way a CSI driver needs, with nobody but the driver mounting it?
 set -Euo pipefail
 . "$(dirname "$0")/lib.sh"
-on() { local m=$1; shift; vx machine exec "$m" -- sh -c "$*"; }
+# Mounts made in one `vx machine exec` are not there in the next, so run beside the machine's own command.
+on() { local m=$1; shift; vx machine exec "$m" -- sh -c 'exec nsenter -t "$(pgrep -o -f "sleep 86400")" -m sh -c "$1"' sh "$*"; }
 
 say "two machines"
 base=$(vx disk from-image docker.io/library/alpine:3.22 --name base --json | id); vx disk wait "$base" >/dev/null
@@ -13,6 +14,9 @@ boot() {
 net=$(vx network create --name spike --json | id)
 a=$(boot a) && b=$(boot b) || { echo "no machines"; exit 1; }
 for m in "$a" "$b"; do on "$m" 'apk add -q e2fsprogs e2fsprogs-extra' || { echo "no e2fsprogs"; exit 1; }; done
+
+space() { vx machine exec "$a" -- readlink /proc/self/ns/mnt | tr -d '\r\n'; }
+note "Mount namespaces" "one exec $(space), the next $(space), the machine's command $(on "$a" 'readlink /proc/self/ns/mnt' | tr -d '\r\n')"
 
 say "plug a blank disk without --mount"
 disk=$(vx disk create 1G --name vol --json | id); vx disk wait "$disk" >/dev/null
@@ -33,6 +37,7 @@ vx disk grow "$disk" 2G >/dev/null
 bigger() { [ "$(on "$a" "blockdev --getsize64 $d" | tr -d '\r\n')" = 2147483648 ]; }
 if within 20 bigger; then pass "A mounted disk grows" "2 GiB seen"; else fail "A mounted disk grows" "$(on "$a" "blockdev --getsize64 $d")"; fi
 note "resize2fs by the driver" "$(on "$a" "resize2fs $d 2>&1 | tail -1; df -h /v | tail -1" || true)"
+is "The mount is still there in a later command" "$d" "$(on "$a" "grep ' /v ' /proc/mounts | cut -d' ' -f1" | tr -d '\r\n')"
 
 say "one machine at a time"
 if out=$(vx machine plug "$b" block vol "$disk" 2>&1); then fail "A disk in use is refused to another machine" "accepted"; else pass "A disk in use is refused to another machine" "$out"; fi
@@ -67,7 +72,7 @@ within 20 dev "$a" vol; on "$a" "mount $(dev "$a" vol) /v"
 is "What was synced before the stop is there" three "$(on "$a" 'cat /v/f' | tr -d '\r\n')"
 
 say "unplug while a program has a file open"
-vx machine exec "$a" -- sh -c 'sleep 600 < /v/f >/dev/null 2>&1 & echo started'
+on "$a" 'sleep 600 < /v/f >/dev/null 2>&1 & echo started'
 vx machine unplug "$a" vol >/dev/null 2>&1
 if within 15 gone "$a" vol; then note "Unplug with an open file" "the disk leaves anyway: the driver must unmount first"
 else note "Unplug with an open file" "stays: $(vx machine get "$a" | grep -i waiting)"; fi
@@ -75,11 +80,11 @@ else note "Unplug with an open file" "stays: $(vx machine get "$a" | grep -i wai
 say "names and numbers"
 for name in "$(printf 'n%.0s' {1..20})" dsk-0123456789abcdef0123 "$(printf 'l%.0s' {1..40})"; do
   x=$(vx disk create 1G --name long --json | id); vx disk wait "$x" >/dev/null
-  if out=$(vx machine plug "$a" block "$name" "$x" 2>&1); then sleep 1.5; note "A name of ${#name} characters" "serials: $(on "$a" 'cat /sys/block/vd*/serial' | tr '\n' ' ')"; vx machine unplug "$a" "$name" >/dev/null 2>&1
+  if out=$(vx machine plug "$a" block "$name" "$x" 2>&1); then sleep 1.5; note "A name of ${#name} characters" "serials: $(on "$a" 'for b in /sys/block/vd*; do echo $(cat $b/serial); done' | tr '\n' ' ')"; vx machine unplug "$a" "$name" >/dev/null 2>&1
   else note "A name of ${#name} characters" "refused: $out"; fi
 done
 n=0; while [ $n -lt 40 ]; do
   x=$(vx disk create 1G --name "many-$n" --json | id); vx disk wait "$x" >/dev/null
   out=$(vx machine plug "$a" block "m$n" "$x" 2>&1) || break; n=$((n + 1)); done
-sleep 2; note "Disks one machine takes" "$n plugged, $(on "$a" 'cat /sys/block/vd*/serial | grep -c ^m' | tr -d '\r\n') seen${out:+; last answer: $out}"
+sleep 2; note "Disks one machine takes" "$n plugged and accepted, $(on "$a" 'for b in /sys/block/vd*; do echo $(cat $b/serial); done | grep -c "^m[0-9]"' | tr -d '\r\n') seen$([ $n -lt 40 ] && echo "; then: $out")"
 finish
