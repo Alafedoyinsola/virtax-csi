@@ -1,0 +1,21 @@
+name: boot
+# A spike: how reliably machines start on a server that is a virtual machine itself.
+on:
+  push:
+    branches: [multi]
+    paths: [spike/boot.sh, .github/workflows/boot.yml]
+permissions:
+  contents: read
+jobs:
+  boot:
+    strategy:
+      fail-fast: false
+      matrix: { cpus: [2, 3, 4] }
+    name: server with ${{ matrix.cpus }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: { WORKER_CPUS: "${{ matrix.cpus }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/install-two.sh
+      - run: grep -m1 "model name" /proc/cpuinfo; bash spike/boot.sh
