@@ -1,0 +1,33 @@
+name: spike
+on:
+  push:
+    branches: [main]
+    paths: [spike/**, scripts/**, .github/workflows/spike.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  spike:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [plug, k3s]
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/install-virtax.sh
+      - run: bash spike/${{ matrix.part }}.sh
+      - name: host logs
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 60 -u virtax-worker || true
+          sudo dmesg | tail -40
+          free -h; df -h /
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-${{ matrix.part }}", path: results/, if-no-files-found: ignore }

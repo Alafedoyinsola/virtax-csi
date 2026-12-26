@@ -1,0 +1,5 @@
+virtax-install-*
+SHA256SUMS
+cluster.toml
+.virtax-state/
+results/
