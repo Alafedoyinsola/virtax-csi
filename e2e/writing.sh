@@ -5,8 +5,8 @@ apply < e2e/database.yaml
 apply <<'Y'
 { apiVersion: v1, kind: Pod, metadata: { name: pull }, spec: { restartPolicy: Never, nodeSelector: { kubernetes.io/hostname: node-2 }, containers: [{ name: pull, image: "docker.io/library/postgres:17-alpine", command: ["true"] }] } }
 Y
-kube rollout status statefulset/db --timeout=120s >/dev/null || give_up "A database starts" "it does not"
-kube wait --for=jsonpath='{.status.phase}'=Succeeded pod/pull --timeout=90s >/dev/null || give_up "The image is on both nodes" "it is not"
+kube rollout status statefulset/db --timeout="${patience}s" >/dev/null || give_up "A database starts" "it does not"
+kube wait --for=jsonpath='{.status.phase}'=Succeeded pod/pull --timeout="${patience}s" >/dev/null || give_up "The image is on both nodes" "it is not"
 written() { kube exec writer -- sh -c 'wc -l < /acknowledged' 2>/dev/null | tr -d '\r\n'; }
 beyond() { [ "$(written)" -gt "$1" ]; }
 where() { kube get pod db-0 -o 'jsonpath={.spec.nodeName}'; }

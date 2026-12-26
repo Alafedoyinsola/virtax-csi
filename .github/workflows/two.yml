@@ -17,7 +17,7 @@ jobs:
       matrix: { part: [kill, silent] }
     name: ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0" }
     steps:
       - uses: actions/checkout@v4

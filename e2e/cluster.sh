@@ -3,6 +3,8 @@ image=ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
 snapshotter=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1
 declare -A node
 [ -n "${on+x}" ] || on=()
+patience=${patience:-120} # seconds, for each step of the setup
+fetch() { curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 "$@"; }
 kube() { vx machine exec "${node[1]}" -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl "$@"; }
 apply() { vx machine exec "${node[1]}" --input -- env KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl apply -f - >/dev/null; }
 give_up() {
@@ -28,13 +30,13 @@ for n in $(seq "$nodes"); do
     --wait --json --command /bin/sh --command -c -- "$prepare exec k3s $run --token $secret --node-name node-$n" | id)
 done
 t=$(now)
-for n in $(seq "$nodes"); do within 120 kube wait --for=condition=Ready node/node-$n --timeout=5s || give_up "The nodes" "node-$n is not Ready"; done
+for n in $(seq "$nodes"); do within "$patience" kube wait --for=condition=Ready node/node-$n --timeout=5s || give_up "The nodes" "node-$n is not Ready"; done
 pass "$nodes k3s nodes" "$(($(now) - t)) ms"
 
 say "the driver"
 for n in $(seq "$nodes"); do docker save "$image" | vx machine exec "${node[$n]}" --input -- ctr -n k8s.io images import - >/dev/null & done; wait
-for crd in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do curl -fsSL "$snapshotter/client/config/crd/snapshot.storage.k8s.io_$crd.yaml"; echo; echo ---; done | apply
-for part in rbac-snapshot-controller setup-snapshot-controller; do curl -fsSL "$snapshotter/deploy/kubernetes/snapshot-controller/$part.yaml"; echo; echo ---; done | sed 's/replicas: 2/replicas: 1/' | apply
+for crd in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do fetch "$snapshotter/client/config/crd/snapshot.storage.k8s.io_$crd.yaml"; echo; echo ---; done | apply
+for part in rbac-snapshot-controller setup-snapshot-controller; do fetch "$snapshotter/deploy/kubernetes/snapshot-controller/$part.yaml"; echo; echo ---; done | sed 's/replicas: 2/replicas: 1/' | apply
 after=5s; [ -z "${ALONE:-}" ] || after=0s
 sed "s/--failover-after=5s/--failover-after=$after/" deploy/virtax-csi.yaml | apply
 apply <<Y
@@ -42,8 +44,9 @@ apply <<Y
 ---
 { apiVersion: snapshot.storage.k8s.io/v1, kind: VolumeSnapshotClass, metadata: { name: virtax }, driver: csi.virtax.dev, deletionPolicy: Delete }
 Y
-kube -n virtax-csi rollout status ds/node --timeout=120s >/dev/null || give_up "The driver starts" "the node half does not"
-kube -n virtax-csi rollout status deploy/controller --timeout=120s >/dev/null || give_up "The driver starts" "the controller does not"
+kube get crd volumesnapshotclasses.snapshot.storage.k8s.io volumesnapshotcontents.snapshot.storage.k8s.io volumesnapshots.snapshot.storage.k8s.io >/dev/null || give_up "The snapshot definitions are there" "they are not"
+kube -n virtax-csi rollout status ds/node --timeout="${patience}s" >/dev/null || give_up "The driver starts" "the node half does not"
+kube -n virtax-csi rollout status deploy/controller --timeout="${patience}s" >/dev/null || give_up "The driver starts" "the controller does not"
 within 30 kube get csinode "node-$nodes" -o 'jsonpath={.spec.drivers[0].name}'
 pass "The driver starts" "$(kube -n virtax-csi get pods --no-headers | awk '{print $1, $2}' | tr '\n' ' ')"
 

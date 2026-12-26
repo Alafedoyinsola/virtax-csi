@@ -4,7 +4,7 @@
 #        servers.sh silent   its server says nothing, and nothing may be done, whatever Kubernetes and virtax are told
 set -Euo pipefail
 . "$(dirname "$0")/../spike/lib.sh"
-nodes=3 memory=2560M on=([1]=worker-0 [2]=worker-0 [3]=worker-1)
+patience=400 nodes=3 memory=2560M on=([1]=worker-0 [2]=worker-0 [3]=worker-1)
 . "$(dirname "$0")/cluster.sh"
 . "$(dirname "$0")/writing.sh"
 server() { vx machine get "${node[$1]}" | awk '/Worker:/ { print $2; exit }'; }
