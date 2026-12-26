@@ -42,4 +42,4 @@ jobs:
           free -h; df -h /
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "results-${{ matrix.part }}", path: results/, if-no-files-found: ignore }
+        with: { name: "results-${{ matrix.part }}${{ matrix.alone && '-alone' || '' }}", path: results/, if-no-files-found: ignore }
