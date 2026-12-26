@@ -1,0 +1,14 @@
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd cmd
+COPY internal internal
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/Alafedoyinsola/virtax-csi/internal/driver.Version=$VERSION" -o /virtax-csi ./cmd/virtax-csi
+
+FROM alpine:3.22
+# blkid from util-linux, not busybox: mount-utils tells an empty disk from a used one by its exit code.
+RUN apk add --no-cache blkid e2fsprogs e2fsprogs-extra mount umount
+COPY --from=build /virtax-csi /virtax-csi
+ENTRYPOINT ["/virtax-csi"]

@@ -1,0 +1,45 @@
+name: e2e
+# The driver on a real virtax, which is installed on the runner itself.
+on:
+  push:
+    branches: [main]
+    paths: ["**.go", go.*, Dockerfile, deploy/**, e2e/**, scripts/install-*, .github/workflows/e2e.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ part: sanity, cluster: sanity }, { part: k8s, cluster: demo }]
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: build, and install virtax
+        run: |
+          mkdir -p .bin
+          docker build -q -t "$IMAGE" --build-arg VERSION="${GITHUB_SHA::7}" . > .bin/build.log 2>&1 & image=$!
+          CGO_ENABLED=0 go build -o .bin/virtax-csi ./cmd/virtax-csi
+          CGO_ENABLED=0 GOBIN=$PWD/.bin go install github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v5.7.0
+          bash scripts/install-virtax.sh
+          wait $image || { cat .bin/build.log; exit 1; }
+      - run: bash scripts/install-broker.sh ${{ matrix.cluster }} "$IMAGE"
+      - run: bash e2e/${{ matrix.part }}.sh
+      - name: host logs
+        if: failure()
+        run: |
+          sudo sh -c 'tail -n 60 /var/lib/virtax/services/host/virtax-csi/log || tail -n 60 /var/lib/virtax/services/host/virtax-csi/log/*' || true
+          sudo journalctl --no-pager -n 60 -u virtax-worker | cut -c1-400 || true
+          free -h; df -h /
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "results-${{ matrix.part }}", path: results/, if-no-files-found: ignore }

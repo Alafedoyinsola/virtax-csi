@@ -4,3 +4,4 @@ cluster.toml
 .virtax-state/
 results/
 .bin/
+.token
