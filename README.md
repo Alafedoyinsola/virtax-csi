@@ -130,3 +130,8 @@ the virtax API by itself.
 [raj921/virtax-ci-test](https://github.com/raj921/virtax-ci-test) and
 [bejenaru1/warmfork](https://github.com/bejenaru1/warmfork) showed that virtax and k3s run on GitHub's runners, and how
 to get there: SSH to the runner itself, the forwarding rules, and the legacy iptables for k3s.
+
+## Licence
+
+[Apache-2.0](LICENSE), copyright 2026 Alafedoyinsola. The protocol files in `proto` are virtax's, under
+[the same licence](proto/LICENSE).
