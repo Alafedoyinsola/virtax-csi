@@ -19,7 +19,9 @@ type Machine struct {
 	Did    []string
 }
 
-func (m *Machine) note(format string, args ...any) { m.Did = append(m.Did, fmt.Sprintf(format, args...)) }
+func (m *Machine) note(format string, args ...any) {
+	m.Did = append(m.Did, fmt.Sprintf(format, args...))
+}
 
 // Device finds a disk by its serial number, cut off where virtio cuts it.
 func (m *Machine) Device(ctx context.Context, serial string) (string, error) {

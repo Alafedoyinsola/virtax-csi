@@ -58,7 +58,9 @@ func (n *Node) NodeGetCapabilities(context.Context, *csi.NodeGetCapabilitiesRequ
 	return answer, nil
 }
 
-func failed(doing string, err error) error { return status.Errorf(codes.Internal, "%s: %v", doing, err) }
+func failed(doing string, err error) error {
+	return status.Errorf(codes.Internal, "%s: %v", doing, err)
+}
 
 func (n *Node) device(ctx context.Context, volume string, publish map[string]string) (string, error) {
 	number := publish[SerialKey]
