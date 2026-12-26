@@ -8,11 +8,8 @@ apply() { vx machine exec "${node[1]}" --input -- env KUBECONFIG=/etc/rancher/k3
 bold=$'\e[1m' dim=$'\e[2m' green=$'\e[32m' red=$'\e[31m' yellow=$'\e[33m' cyan=$'\e[36m' off=$'\e[0m'
 scene() { printf '\e[2J\e[H%s%s%s\n\n' "$bold$cyan" "$1" "$off"; }
 tell() { printf '%s\n' "$1"; sleep "$(awk -v n="${#1}" 'BEGIN { print 0.5 + n * 0.035 }')"; }
-run() { # types a command, and runs it
-  printf '\n%s$%s ' "$green" "$off"
-  local i; for ((i = 0; i < ${#1}; i++)); do printf %s "${1:i:1}"; sleep 0.015; done
-  echo; eval "$1"; sleep "${2:-1.5}"
-}
+type_out() { printf '\n%s$%s ' "$green" "$off"; local i; for ((i = 0; i < ${#1}; i++)); do printf %s "${1:i:1}"; sleep 0.015; done; }
+run() { type_out "$1"; echo; eval "$1"; sleep "${2:-1.5}"; } # types a command, and runs it
 die() { echo "$red$1$off"; exit 1; }
 
 scene "virtax-csi: Kubernetes volumes that are virtax disks"
@@ -62,8 +59,6 @@ tell "PostgreSQL runs on node-3. A client on node-1 inserts one row after the ot
 tell "and notes each one that the database confirmed."
 run 'kubectl get pods -o wide' 2.5
 tell "Now the database's machine is killed, as if its power were cut."
-run 'vx machine stop node-3 --force   # when the clock starts' 0.5
-
 volume=$(kubectl get pvc data-db-0 -o 'jsonpath={.spec.volumeName}')
 disk=$(kubectl get pv "$volume" -o 'jsonpath={.spec.csi.volumeHandle}')
 state() { # what Kubernetes says, in one go: rows, the taint, the pod's node, whether it is ready
@@ -73,11 +68,13 @@ state() { # what Kubernetes says, in one go: rows, the taint, the pod's node, wh
     kubectl get pod db-0 -o "jsonpath={.spec.nodeName} {.status.conditions[?(@.type==\"Ready\")].status}" 2>/dev/null || true; echo' | tr -d '\r'
 }
 [ "$(kubectl get pod db-0 -o 'jsonpath={.spec.nodeName}')" = node-3 ] || die "the database is not on node-3"
-printf '\e[2J'
 log=() last=""
 event() { log+=("$(printf '%5.1f s  %s' "$1" "$2")"); }
 before=$(kubectl exec writer -- sh -c 'wc -l < /acknowledged' | tr -d '\r')
-t=$(now); vx machine stop "${node[3]}" --force >/dev/null 2>&1 & 
+# Typed first, and run when the clock starts, not before.
+type_out "vx machine stop ${node[3]} --force"; sleep 1.5
+t=$(now); vx machine stop "${node[3]}" --force >/dev/null 2>&1 &
+printf '\e[2J'
 event 0 "${red}node-3's machine is killed$off"
 said_stopped="" said_unplugged="" said_taint="" said_moved="" said_back="" shown=0
 while :; do
