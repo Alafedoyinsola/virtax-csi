@@ -1,0 +1,53 @@
+# A database that prefers node-3, and somebody on node-1 who writes to it and notes what it confirmed.
+apiVersion: v1
+kind: Service
+metadata: { name: db }
+spec: { selector: { app: db }, ports: [{ port: 5432 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: db }
+spec:
+  serviceName: db
+  selector: { matchLabels: { app: db } }
+  template:
+    metadata: { labels: { app: db } }
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution: # not where Kubernetes itself runs, which stays up here
+            nodeSelectorTerms: [{ matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [node-2, node-3] }] }]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - { weight: 100, preference: { matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [node-3] }] } }
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:17-alpine
+          env:
+            - { name: POSTGRES_PASSWORD, value: test }
+            - { name: PGDATA, value: /data/db }
+          readinessProbe: { exec: { command: [pg_isready, -h, 127.0.0.1, -U, postgres] }, periodSeconds: 1 }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { storageClassName: virtax, accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: writer }
+spec:
+  nodeSelector: { kubernetes.io/hostname: node-1 }
+  containers:
+    - name: writer
+      image: docker.io/library/postgres:17-alpine
+      env: [{ name: PGPASSWORD, value: test }, { name: PGCONNECT_TIMEOUT, value: "1" }]
+      # Notes a number only once the database has said that it is committed. By address: the DNS may be on the dead node.
+      command:
+        - sh
+        - -c
+        - |
+          ask() { timeout 3 psql -h "$DB_SERVICE_HOST" -U postgres -qAtc "$1" 2>/tmp/said || { echo "$(cut -d' ' -f1 /proc/uptime) exit $?: $(cat /tmp/said)" >> /refused; return 1; }; }
+          until ask 'create table if not exists t (n int primary key)'; do sleep 0.2; done
+          n=1
+          while :; do
+            if ask "insert into t values ($n) on conflict do nothing"; then echo "$n $(cut -d' ' -f1 /proc/uptime)" >> /acknowledged; n=$((n + 1)); else sleep 0.1; fi
+          done

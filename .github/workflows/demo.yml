@@ -1,0 +1,42 @@
+name: demo
+# Records e2e/scenes.sh on a real virtax, and makes a video of it.
+on:
+  push:
+    branches: [demo]
+    paths: [e2e/scenes.sh, e2e/demo.sh, e2e/record.py, e2e/database.yaml, .github/workflows/demo.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: demo-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
+      AGG: https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl
+      AGG_SHA256: ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390
+    steps:
+      - uses: actions/checkout@v4
+      - name: build, and install virtax
+        run: |
+          docker build -q -t "$IMAGE" --build-arg VERSION="${GITHUB_SHA::7}" . > build.log 2>&1 & image=$!
+          bash scripts/install-virtax.sh
+          wait $image || { cat build.log; exit 1; }
+      - run: bash scripts/install-broker.sh demo "$IMAGE"
+      - run: bash e2e/demo.sh
+      - name: video
+        if: always()
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg fonts-dejavu-core >/dev/null
+          curl -fsSLo agg "$AGG" && echo "$AGG_SHA256  agg" | sha256sum -c && chmod +x agg
+          ./agg --font-family "DejaVu Sans Mono" --font-size 28 --idle-time-limit 3 --last-frame-duration 3 --fps-cap 15 results/demo.cast results/demo.gif
+          ffmpeg -v error -y -i results/demo.gif -vf "fps=15,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x121314" -c:v libx264 -crf 20 -pix_fmt yuv420p -movflags +faststart results/demo.mp4
+          rm results/demo.gif; ls -l results
+          seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 results/demo.mp4); echo "the video has $seconds s"
+          awk -v s="$seconds" 'BEGIN { exit !(s <= 178) }' || { echo "longer than three minutes"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: demo, path: results/, if-no-files-found: ignore }
