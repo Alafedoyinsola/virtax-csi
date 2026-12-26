@@ -14,12 +14,17 @@ volume=$(kube get pvc data-db-0 -o 'jsonpath={.spec.volumeName}'); disk=$(kube g
 has() { vx machine get "${node[$1]}" --json | grep -q "$disk"; }
 has 3 && pass "The volume is plugged into node-3" "$disk" || fail "The volume is plugged into node-3" "it is not"
 
+sound() { # The pool of this test has to be one: errors of its own would make the rest worthless.
+  local log='sudo journalctl --no-pager -u virtax-worker -u virtax-storage | grep -c "the pool failed"'
+  is "Errors of the shared pool, on both servers" "0 0" "$(bash -c "$log") $(ssh ubuntu@10.9.0.21 "$log")"
+}
+
 if [ "$1" = kill ]; then
   survive "The machine is killed" 3 vx machine stop "${node[3]}" --force
   is "The database went to the other server" worker-0 "$(server "$(where | tr -dc 0-9)")"
   has 2 && ! has 3 && pass "So did its volume" ok || fail "So did its volume" "it did not"
   back 3
-  finish; exit
+  sound; finish; exit
 fi
 
 monitor() { echo "$1" | sudo socat - UNIX:/run/worker-1.monitor >/dev/null; }
@@ -72,4 +77,4 @@ is "It is on the other server" node-2 "$(where)"
 has 2 && ! has 3 && pass "So is its volume" ok || fail "So is its volume" "it is not"
 intact "Frozen and stopped"
 kube get events --field-selector reason=MachineStopped --no-headers | tail -1
-finish
+sound; finish

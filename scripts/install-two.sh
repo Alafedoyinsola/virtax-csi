@@ -10,6 +10,9 @@ image=https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server
 step() { printf '\n-- %s (%s s)\n' "$*" "$SECONDS"; }
 
 step "this host"
+grep -m1 "model name" /proc/cpuinfo
+# On the runners with an AMD processor, 0 of 12 machines came up on worker-1 in 30 s. With Intel's it was 24 of 24.
+grep -q GenuineIntel /proc/cpuinfo || { echo "::error::this host is not Intel's, and machines hardly start in a virtual machine on it: run this again"; exit 1; }
 echo "kernel $(uname -r), $(nproc) processors, nested: $(cat /sys/module/kvm_*/parameters/nested)"; free -h; df -h /
 card=$(ip -4 -j route get 1.1.1.1 | jq -r '.[0].dev')
 sudo apt-get update -qq
@@ -28,12 +31,14 @@ for net in 10.9.0.0/24 10.64.0.0/10; do sudo iptables -I FORWARD -s $net -j ACCE
 step "the pool, over NVMe/TCP"
 sudo modprobe -a nvmet nvmet-tcp nvme-tcp
 sudo truncate -s 1T /var/lib/pool.img
+# Over a loop device: nvmet's own buffered files (buffered_io) refused reads now and then, and machines hung on them.
+pool=$(sudo losetup --find --show --direct-io=on /var/lib/pool.img)
 nqn=nqn.2026-12.test:pool nguid=ce523a37-6d45-4c82-8c87-26be7a23ffe0
 sudo bash -euc "
   cd /sys/kernel/config/nvmet
   mkdir subsystems/$nqn; echo 1 > subsystems/$nqn/attr_allow_any_host
   mkdir subsystems/$nqn/namespaces/1; cd subsystems/$nqn/namespaces/1
-  echo $nguid > device_nguid; echo /var/lib/pool.img > device_path; echo 1 > buffered_io; echo 1 > enable
+  echo $nguid > device_nguid; echo $pool > device_path; echo 1 > enable
   cd /sys/kernel/config/nvmet; mkdir ports/1; cd ports/1
   echo ipv4 > addr_adrfam; echo tcp > addr_trtype; echo 10.9.0.1 > addr_traddr; echo 4420 > addr_trsvcid
   ln -s /sys/kernel/config/nvmet/subsystems/$nqn subsystems/$nqn"

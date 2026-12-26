@@ -13,6 +13,12 @@ give_up() {
   kube get events -A --sort-by=.lastTimestamp | tail -25
   kube -n virtax-csi logs -l app=virtax-csi-controller --all-containers --prefix --tail=20
   kube -n virtax-csi logs ds/node -c driver --tail=25
+  local n; for n in "${!node[@]}"; do
+    echo "-- the console of node-$n, $(timeout 20 vx machine get "${node[$n]}" | grep -E 'Phase|Worker' | tr -s ' \n' ' ')"
+    timeout 20 vx machine logs "${node[$n]}" 2>&1 | tail -n 30 | cut -c1-300
+  done
+  echo "-- how busy the servers are"; top -bn1 | head -14
+  [ ! -S /run/worker-1.monitor ] || timeout 20 ssh -o ConnectTimeout=5 ubuntu@10.9.0.21 'top -bn1 | head -14'
   finish; exit 1
 }
 ours() { disks csi.virtax.dev/cluster=demo; }
