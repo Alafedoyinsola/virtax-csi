@@ -11,4 +11,5 @@ FROM alpine:3.22
 # blkid from util-linux, not busybox: mount-utils tells an empty disk from a used one by its exit code.
 RUN apk add --no-cache blkid e2fsprogs e2fsprogs-extra mount umount
 COPY --from=build /virtax-csi /virtax-csi
+COPY LICENSE /LICENSE
 ENTRYPOINT ["/virtax-csi"]

@@ -67,15 +67,14 @@ You need a virtax cluster (0.1.21 is what this is tested with), and Kubernetes o
 
 1. **Label the nodes' machines** with `csi.virtax.dev/cluster=NAME`. A Kubernetes node has to have its machine's name,
    and the name has to be used once.
-2. **Run the broker**: put the image where virtax can pull it, virtax's API key and a random token in a secret store, and
-   this in `cluster.toml`. Then `virtax-install up cluster.toml`.
+2. **Run the broker**: put virtax's API key and a random token in a secret store, and this in `cluster.toml`. Then `virtax-install up cluster.toml`.
    [`scripts/install-broker.sh`](scripts/install-broker.sh) does all of it for a test cluster.
 
    ```toml
    [[cluster.host_services]]
    name = "virtax-csi"
    at = "10.64.255.210"
-   image = "REGISTRY/virtax-csi:v0.1.0"
+   image = "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0"
    args = ["broker"]
    config = { clusters = { "NAME" = "TOKEN" } }
    variables = { VIRTAX_API = "ADDRESS", VIRTAX_API_KEY = { store = "STORE", name = "API_KEY" }, TOKEN = { store = "STORE", name = "TOKEN" } }
@@ -90,8 +89,7 @@ You need a virtax cluster (0.1.21 is what this is tested with), and Kubernetes o
    kubectl -n virtax-csi create secret generic virtax --from-literal=cluster=NAME --from-literal=token=TOKEN
    ```
 
-Then use the StorageClass `virtax`. The image is not published yet: build it with `docker build`, and put your own name
-for it in the manifest.
+Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-csi:v0.1.0`, for x86-64.
 
 ## Tests
 
