@@ -2,8 +2,8 @@ name: generate
 # Makes internal/pb and go.sum again, for a machine that has no Go. The result is an artifact, to be looked at and committed.
 on:
   push:
-    branches: [main]
-    paths: [proto/**, scripts/generate.sh, .github/workflows/generate.yml]
+    branches: ["**"]
+    paths: [proto/**, internal/failover/lead.go, scripts/generate.sh, .github/workflows/generate.yml]
   workflow_dispatch:
 permissions:
   contents: read

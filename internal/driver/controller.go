@@ -284,6 +284,10 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, request *csi.C
 	if node == nil {
 		return nil, status.Errorf(codes.NotFound, "there is no machine for the node %q", request.GetNodeId())
 	}
+	// Else a late call would give a dead node a disk again that failover has just taken from it.
+	if node.GetPhase() == machine.Phase_PHASE_STOPPED && node.GetWanted() == machine.Phase_PHASE_STOPPED {
+		return nil, status.Errorf(codes.Unavailable, "the machine %s of the node is stopped", node.GetId())
+	}
 	holder, err := c.holder(ctx, id)
 	if err != nil {
 		return nil, err

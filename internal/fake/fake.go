@@ -133,6 +133,13 @@ func (v *Virtax) Halt(id string, done bool) {
 	}
 }
 
+// Set puts a machine in a phase.
+func (v *Virtax) Set(id string, is, wanted machine.Phase) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.machines[id].Phase, v.machines[id].Wanted = is, wanted
+}
+
 // Disks are all there are.
 func (v *Virtax) Disks() []*machine.Disk {
 	v.mu.Lock()

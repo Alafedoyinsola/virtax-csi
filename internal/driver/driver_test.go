@@ -287,3 +287,27 @@ func TestASerialNumberIsNeverCutOff(t *testing.T) {
 		t.Fatal(one, two)
 	}
 }
+
+func TestFencingTakesTheVolumesAndNothingElse(t *testing.T) {
+	v, c := start(t)
+	id := v.AddMachine("node-1", map[string]string{virtax.LabelCluster: here})
+	for _, name := range []string{"a", "b"} {
+		if err := publish(c, create(t, c, ask(name, gib)).GetVolumeId(), "node-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.Halt(id, true)
+	all, err := c.Machines(t.Context())
+	if err != nil || len(all) != 1 {
+		t.Fatal(all, err)
+	}
+	after, err := c.Fence(t.Context(), all[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := blocks(after.GetShape()); len(left) != 1 || left["boot"] == "" {
+		t.Fatal(left)
+	}
+	// Kubernetes may still try to give the dead node a volume.
+	code(t, publish(c, create(t, c, ask("a", gib)).GetVolumeId(), "node-1"), codes.Unavailable)
+}

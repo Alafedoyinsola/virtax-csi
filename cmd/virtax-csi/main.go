@@ -15,10 +15,13 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
 	"github.com/Alafedoyinsola/virtax-csi/internal/broker"
 	"github.com/Alafedoyinsola/virtax-csi/internal/driver"
+	"github.com/Alafedoyinsola/virtax-csi/internal/failover"
 	"github.com/Alafedoyinsola/virtax-csi/internal/host"
 	"github.com/Alafedoyinsola/virtax-csi/internal/pb/cluster"
 	"github.com/Alafedoyinsola/virtax-csi/internal/virtax"
@@ -58,6 +61,7 @@ func run(ctx context.Context, part string, args []string) error {
 	// A machine of virtax 0.1.21 with one net shows 26 disks besides the one it boots from. It takes one less for each
 	// further device.
 	most := flags.Int("max-volumes", 24, "the volumes one node takes")
+	after := flags.Duration("failover-after", 0, "how long a node's machine has to be stopped before its pods are moved to other nodes; 0 leaves them")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -73,6 +77,19 @@ func run(ctx context.Context, part string, args []string) error {
 		}
 		defer api.Close()
 		controller = &driver.Controller{API: api, Cluster: *name, Most: *most}
+	}
+	if controller != nil && *after > 0 {
+		config, err := rest.InClusterConfig()
+		if err != nil {
+			return err
+		}
+		kube, err := kubernetes.NewForConfig(config)
+		if err != nil {
+			return err
+		}
+		go failover.Lead(ctx, kube, os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"), &failover.Watcher{
+			Kube: kube, Volumes: controller, Driver: driver.Name, After: *after, Every: time.Second, Now: time.Now,
+		})
 	}
 	if part != "controller" {
 		if *node == "" {
