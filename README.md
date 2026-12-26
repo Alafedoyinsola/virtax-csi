@@ -30,16 +30,34 @@ that inserts one row after the other, and `vx machine stop --force` on the datab
 
 | | The database answers again |
 |-|-|
-| With this driver's failover | after 11.3 to 16.7 s, in 7 runs ([11.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944283188), [12.0](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51945542395), [12.2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51943342077), [12.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944931785), [14.5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51941739581), [14.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700917), [16.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700926)) |
+| With this driver's failover | after 11.1 to 21.3 s, in 13 runs ([11.1](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51947777009), [11.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944283188), [12.0](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51945542395), [12.2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51943342077), [12.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51944931785), [14.5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51941739581), [14.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700917), [15.6](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51955575339), [16.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51946700926), [16.7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51964603770), [18.9](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51957540278), [19.0](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51954517015), [21.3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51961466611)) |
 | Kubernetes alone (`--failover-after=0s`) | not within 480 s; the pod is still `Terminating` |
 
-No row that the database had confirmed was lost, in the six of these runs that could compare them; the largest had
+No row that the database had confirmed was lost, in the 12 of these runs that could compare them; the largest had
 11,171. (In the run of 14.5 s the comparison could not read the table and failed. That was the test's fault, and is
 mended.) About 5 s of the time is the wait in step 1, and most of the rest is the pod
 starting on the other node.
 
 If the node's kernel crashes instead, virtax boots the machine again, and the database comes back on the same node
-(after 28 to 31 s in the same test). That is virtax's doing, not failover's.
+(after 27 to 31 s in the same test). That is virtax's doing, not failover's.
+
+### With two virtax servers
+
+[`e2e/servers.sh`](e2e/servers.sh) has the database's node on one virtax worker, and the other two nodes on another.
+[Both parts passed](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51964603814):
+
+| What happens | What the driver does |
+|-|-|
+| The database's machine is killed | The database answers again on the other server after 10.9 s, with its volume and every confirmed row. The killed node joins again when it is started |
+| The server is cut off from all but its disks, for 111 s | Nothing. virtax calls the server dead and Kubernetes calls the node not ready, but the database still writes there, unseen: 183 rows. Then it carries on, the same pod, never restarted |
+| The server is frozen, and somebody stops the machine | Nothing, while virtax says "running, wanted stopped". When the server wakes, the machine does stop, and the database is back on the other server 14 s later, with every confirmed row |
+
+The second row is why a silent server is left alone: a volume given to another node then would have had two writers.
+
+Both servers were on one GitHub runner, the second as a virtual machine, with a pool over NVMe/TCP that the runner
+served. So this shows what is done, not how fast separate servers are. The kill has passed twice on it (the other time
+after [17.5 s](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51961466677), in a run whose other part failed by mistakes of the test). Runs before those had a pool that refused some reads,
+which was the test's fault, and are not counted.
 
 ## How it is built
 
@@ -104,19 +122,23 @@ Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-
 | [`sanity`](e2e/sanity.sh) | real virtax | csi-sanity through the broker, with real disks: 75 passed, 0 failed, 32 skipped, 1 pending |
 | [`k8s`](e2e/k8s.sh) | real virtax, 2 k3s nodes | A volume's whole life, with its data checked at each step. No disk is left behind, and virtax's key is in no Secret |
 | [`failover`](e2e/failover.sh) | real virtax, 3 k3s nodes | The above |
+| [`two servers`](e2e/servers.sh) | real virtax on 2 servers, 3 k3s nodes | The above, with two servers |
 
-The last three install virtax on a GitHub runner: fork this and run the
+The last four install virtax on a GitHub runner: fork this and run the
 [`e2e`](.github/workflows/e2e.yml) workflow, or read [its runs](https://github.com/Alafedoyinsola/virtax-csi/actions/workflows/e2e.yml).
 On a host of your own, `scripts/install-virtax.sh`, `scripts/install-broker.sh demo IMAGE` and `e2e/k8s.sh` do the same.
+
+[`two servers`](.github/workflows/two.yml) is started by hand, and stops at once on a runner with an AMD processor: there
+0 of 12 machines came up on the second server, and with Intel's 24 of 24. Run it again until it gets one.
 
 ## Limits
 
 - A volume is for one node at a time (ReadWriteOnce, ReadWriteOncePod), as a virtax disk is.
 - ext4 only: the machines' kernel has no xfs.
 - 24 volumes per node. virtax accepts more, but a machine has 26 PCI slots for them.
-- If a whole virtax worker is lost, nothing moves, on purpose: virtax cannot know that its machines stopped.
+- If a whole virtax worker is lost, nothing moves, on purpose: virtax cannot know that its machines stopped. A person has to decide.
 - A snapshot is of one volume at one moment, as after a power cut. Programs that flush what they confirm are fine.
-- Tested on virtax with one worker. With several it should work the same, but that has not been tried.
+- With several virtax workers, tested on two that shared one host. Not tested on servers of their own, or on more than two.
 
 ## Made during the hackathon
 

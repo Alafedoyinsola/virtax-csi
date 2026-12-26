@@ -1,9 +1,7 @@
 name: two servers
 # Failover between two virtax servers, both on one runner: the runner itself, and a virtual machine in it.
+# By hand, since it is luck whether the runner has a processor it works on (scripts/install-two.sh says why).
 on:
-  push:
-    branches: ["**"]
-    paths: ["**.go", go.*, Dockerfile, deploy/**, e2e/servers.sh, e2e/cluster.sh, e2e/writing.sh, e2e/database.yaml, scripts/install-two.sh, scripts/install-broker.sh, .github/workflows/two.yml]
   workflow_dispatch:
 permissions:
   contents: read
