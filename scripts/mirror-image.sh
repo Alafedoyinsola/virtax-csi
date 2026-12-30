@@ -28,6 +28,7 @@ printf '#!/bin/sh\nexit 101\n' | sudo tee "$root/usr/sbin/policy-rc.d" >/dev/nul
 sudo chroot "$root" bash -euo pipefail <<'C'
 export DEBIAN_FRONTEND=noninteractive
 kernel=$(ls /lib/modules | sort -V | tail -1)
+mkdir -p /run/lock # /var/lock leads there, and drbd-utils does not unpack while it leads nowhere
 apt-get update -qq
 apt-get install -yqq --no-install-recommends "linux-modules-extra-$kernel" drbd-utils postgresql-16 >/tmp/apt.log 2>&1 || { tail -30 /tmp/apt.log; exit 1; }
 depmod "$kernel"
