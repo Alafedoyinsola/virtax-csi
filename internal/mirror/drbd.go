@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+	"k8s.io/klog/v2"
 )
 
 // State is what the kernel says of a node's half, in DRBD's words.
@@ -155,7 +156,12 @@ func (d *Drive) Do(ctx context.Context, m *Mirror, verb string, options ...strin
 		_, err := d.run(ctx, "drbdsetup", append([]string{verb, strconv.FormatInt(m.Spec.Number, 10)}, options...)...)
 		return err
 	}
-	_, err := d.admin(ctx, m, verb)
+	said, err := d.admin(ctx, m, verb)
+	for line := range strings.Lines(said) {
+		if strings.Contains(line, "Marked additional") { // what is copied again only because it was written to lately
+			klog.Infof("%s, %s: %s", m.Name, verb, strings.TrimSpace(line))
+		}
+	}
 	return err
 }
 

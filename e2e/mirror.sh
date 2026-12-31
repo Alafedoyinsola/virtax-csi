@@ -113,8 +113,9 @@ tainted() { kube get node "node-$1" -o 'jsonpath={.spec.taints[*].key}' | grep -
 in_use_nowhere_else() { is "$1: who has everything" "$2" "$(alone)"; is "$1: the volume is in use on" "$2" "$(status .status.primary)"; }
 healed() { whole && ! tainted "$1"; }
 recent() { # DRBD copies again, after a hard stop, all that was written to lately: up to 1237 areas of 4 MiB
-  note "Areas of 4 MiB that count as written to lately" "$(ask 2 'p=/sys/module/drbd/parameters/proc_details; echo 1 > $p; grep -o "act_log: used:[0-9/]*" /proc/drbd; echo 0 > $p')"
+  note "$1: areas of 4 MiB that were written to lately, of 257 (misses)" "$(ask 2 'p=/sys/module/drbd/parameters/proc_details; echo 1 > $p; grep -o "act_log: .*" /proc/drbd; echo 0 > $p')"
 }
+marked() { note "What the driver says was marked for that reason" "$(kube -n virtax-csi logs -l app=virtax-csi-node -c driver --tail=-1 | grep -o 'Marked additional.*' | tr '\n' ';')"; }
 speed() { note "How fast it was copied" "$(ask "$1" "dmesg | grep -oE 'will sync [0-9]+ KB|Resync done .*' | tail -n 2 | tr '\n' ' '")"; }
 same() { # when: DRBD compares every block of the one with the other's
   local n differ compared; n=$(status .spec.number)
@@ -138,7 +139,7 @@ if [ "$part" = second ]; then
   is "The database is on" node-2 "$(where)"
   pod() { kube get pod db-0 -o 'jsonpath={.metadata.uid} on {.spec.nodeName}, restarts: {.status.containerStatuses[0].restartCount}'; }
   say "the disk under the database fails"
-  recent
+  recent "Where the file system was made"
   # As DRBD does by itself when a write is refused: it lets go of the disk, and works through the other half.
   was=$(pod) before=$(written) t=$(now); ask 2 "drbdsetup detach $(status .spec.number) --force && echo yes" | grep -q yes || give_up "Its disk is taken away" "it is not"
   copied() { ask 2 dmesg | awk '/Failed -> Diskless/ { gone = 1 } gone && /Resync done/ { back = 1 } END { exit !back }'; }
@@ -146,7 +147,7 @@ if [ "$part" = second ]; then
   within 180 mended && pass "It has its disk again, with everything" "after $((($(now) - t) / 1000)) s" || give_up "It has its disk again, with everything" "it has not"
   within 30 beyond $((before + 50)) && pass "The database went on" "$(($(written) - before)) rows since" || give_up "The database went on" "it did not"
   is "The pod was never restarted" "$was" "$(pod)"
-  speed 2; same "after its disk failed"; intact "After its disk failed"
+  speed 2; marked; same "after its disk failed"; intact "After its disk failed"
 
   say "the server with the second half loses its power"
   was=$(pod) before=$(written); power_off || give_up "The server is dead" "it is not"
@@ -189,7 +190,7 @@ missing=$(comm -23 /tmp/own /tmp/there | wc -l)
 
 say "the old half is brought up to date"
 within 180 healed 3 && pass "Both halves have everything again, and pods may go to the node" "$((($(now) - t) / 1000)) s after the server was back" || give_up "Both halves have everything again" "they do not"
-speed 3; same "after the cut"
+speed 3; marked; recent "Where it was only mounted"; same "after the cut"
 intact "Both halves"; kernel 2
 
 survive "The other node's machine is killed" 2 vx machine stop "${node[2]}" --force
@@ -197,7 +198,7 @@ in_use_nowhere_else "On the half that was old" node-3
 vx machine start "${node[2]}" >/dev/null; t=$(now)
 within 300 opens 2 || give_up "node-2 starts again" "it does not"
 within 240 healed 2 && pass "node-2 is back, and both halves have everything" "$((($(now) - t) / 1000)) s after it was started" || give_up "node-2 is back, and both halves have everything" "they do not"
-same "after a node was away"; intact "At the end"
+speed 2; same "after a node was away"; intact "At the end"
 
 say "the volume is removed"
 kube delete statefulset/db --wait --timeout=90s >/dev/null; kube delete pvc data-db-0 --wait=false >/dev/null
