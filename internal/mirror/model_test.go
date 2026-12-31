@@ -40,6 +40,7 @@ type side struct {
 	up, alone  bool // alone: it hung up, and waits to be told to connect
 	role, disk string
 	held       bool
+	leaving    bool  // its disk is being let go, but can still be written on
 	broken     bool  // the program got errors, and its file system is dead until it is mounted anew
 	fenced     bool  // the other one is known to be out of date
 	ahead      bool  // the other one was being copied to from here, and that was not finished
@@ -239,7 +240,7 @@ func (w *model) write() {
 }
 
 func (s *side) stop() {
-	s.up, s.alone, s.role, s.held, s.fenced, s.ahead, s.broken = false, false, "", false, false, false, false
+	s.up, s.alone, s.role, s.held, s.fenced, s.ahead, s.broken, s.leaving = false, false, "", false, false, false, false, false
 }
 
 // crash loses what was not confirmed, or not.
@@ -279,6 +280,9 @@ func (k kernel) State(int64) (mirror.State, error) {
 		state.Link = "SyncSource"
 	case k.link == "Sync":
 		state.Link = "SyncTarget"
+	}
+	if s.leaving {
+		state.Disk, s.leaving = "Failed", k.rand.IntN(2) == 0
 	}
 	if k.link != "" {
 		state.PeerRole, state.PeerDisk = peer.role, peer.disk
@@ -379,7 +383,7 @@ func (k kernel) Do(ctx context.Context, m *mirror.Mirror, verb string, options .
 		}
 		k.link, k.source, s.disk, s.spoiled = "Sync", k.other(s), inconsistent, true
 	case "detach":
-		s.disk = diskless
+		s.disk, s.leaving = diskless, true
 	case "resume-io":
 		if s.held {
 			s.held = false
@@ -388,6 +392,9 @@ func (k kernel) Do(ctx context.Context, m *mirror.Mirror, verb string, options .
 				k.check(s, "when it resumed")
 				k.settle(s)
 			} else {
+				if s.leaving {
+					k.onward() // as DRBD does while it still can
+				}
 				s.broken = true
 			}
 		}
