@@ -64,6 +64,7 @@ type model struct {
 	next     int
 	acked    []int
 	inside   bool
+	looks    *side // whose turn it is
 	log      []string
 	lost     string // the first confirmed write found missing
 }
@@ -451,11 +452,22 @@ func newModel(t *testing.T, seed uint64) *model {
 	w.pod = w.sides[w.rand.IntN(2)]
 	w.publish()
 	w.store.Between = func() {
-		if !w.inside && w.rand.IntN(4) == 0 {
-			w.inside = true
-			w.happen()
-			w.inside = false
+		if w.inside || w.rand.IntN(3) > 0 {
+			return
 		}
+		w.inside = true
+		looks := w.looks
+		switch other := w.rand.IntN(4); {
+		case other < 2:
+			w.happen()
+		case looks == nil:
+			w.tend(w.sides[other-2])
+		case other == 2:
+			w.tend(w.other(looks))
+		default:
+			w.control()
+		}
+		w.inside, w.looks = false, looks
 	}
 	return w
 }
@@ -479,6 +491,8 @@ func (w *model) unpublish() {
 // tend is one look of one node: its agent's, and its kubelet's.
 func (w *model) tend(s *side) {
 	ctx := w.t.Context()
+	w.looks = s
+	defer func() { w.looks = nil }()
 	if !s.alive || !s.api {
 		if s.alive && s.held {
 			s.agent.Ask(ctx, volume)
