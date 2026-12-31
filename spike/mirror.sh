@@ -44,10 +44,13 @@ limit=300; zstd -q -1 -T0 -c "$dir/node.raw" | inside --input -- sh -c "blkdisca
 wait $summed; is "The image is in" "$(cut -c1-16 /tmp/sum)" "$(inside -- sh -c "sha256sum < $to" </dev/null | cut -c1-16)"; limit=60
 [ $bad = 0 ] || { finish; exit 1; }
 vx machine unplug "$client" system >/dev/null; within 20 gone "$client" system
+# Its server first writes the rest of it to the pool, and until then it can be neither copied nor plugged in elsewhere.
+copies() { local d; d=$(vx disk copy "$system" --name "$1-boot" --json 2>/tmp/why | id) && [[ $d = dsk_* ]] && echo "$d" > "/tmp/$1-boot"; }
+for n in a b; do within 150 copies $n || { fail "The disks to start from" "$(cat /tmp/why)"; finish; exit 1; }; done
 note "The disks to start from" "$((($(now) - t) / 1000)) s"
 start() { # node, server, last part of its address, more blocks
   local boot data
-  boot=$(vx disk copy "$system" --name "$1-boot" --json | id); vx disk wait "$boot" >/dev/null
+  boot=$(cat "/tmp/$1-boot"); vx disk wait "$boot" >/dev/null
   data=$(vx disk create 1G --name "$1-mirror" --json | id); vx disk wait "$data" >/dev/null
   timeout 180 vx machine create "$boot" --kind efi --name "$1" --on "$2" --cpus 2 --memory 1536M --block "mirror=$data" "${@:4}" --net "eth0=$net:10.64.8.$3" --wait --json | id
 }
