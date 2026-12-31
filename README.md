@@ -47,7 +47,7 @@ If the node's kernel crashes instead, virtax boots the machine again, and the da
 
 [`e2e/servers.sh`](e2e/servers.sh) has the database's node on one virtax worker, and the other two nodes on another.
 [Both parts passed](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51964603814), and with v0.2.0
-[three times each](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52930544839):
+[three times each](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52930544839), and [again](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52999032003) on virtax 0.1.29:
 
 | What happens | What the driver does |
 |-|-|
@@ -58,7 +58,7 @@ If the node's kernel crashes instead, virtax boots the machine again, and the da
 The second row is why a silent server is left alone: a volume given to another node then would have had two writers.
 
 Both servers were on one GitHub runner, the second as a virtual machine, with a pool over NVMe/TCP that the runner
-served. So this shows what is done, not how fast separate servers are. The kill has passed in all 6 runs
+served. So this shows what is done, not how fast separate servers are. The kill has passed in all 9 runs
 that count. The first runs do not: their pool refused some reads, which was the test's fault.
 
 [One run](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52928188951/attempts/2) of v0.2.0 failed in the last row:
@@ -81,19 +81,19 @@ confirmed writes can be gone, and what it had plugged in cannot safely be given 
   old node can confirm nothing any more, dead or alive. Only then are its pods deleted, and they start at the other half.
 - When the old node is back, its half is brought up to date, and what it wrote without a confirmation is dropped.
 
-[`e2e/mirror.sh`](e2e/mirror.sh) has a PostgreSQL on such a volume, on three k3s nodes and two virtax servers (0.1.28), and
+[`e2e/mirror.sh`](e2e/mirror.sh) has a PostgreSQL on such a volume, on three k3s nodes and two virtax servers (0.1.28, and 0.1.29 in the last run), and
 somebody on a third machine who inserts one row after the other:
 
 | What happens | Runs | What the database does |
 |-|-|-|
-| Its server loses its power | 10 of 10 | It answers again on the other server, after 19.1 to 31.4 s |
-| Its server is cut off from everybody but its disks, and lives on | 19 of 19 | It answers again on the other server, after 17.5 to 29.9 s. From 7 s after the cut on, the old one confirmed nothing, also not to its own node |
-| That server comes back. When its half is up to date, the other node's machine is killed | 14 of 14, see below | The old half is up to date 46 to 89 s after the server is back. Then the database moves to it, after 14.5 to 30.9 s |
-| The server with the other half loses its power | 15 of 15 | It goes on, the same pod, never restarted. Nobody waited longer than 7.7 s |
-| The disk under it fails | 10 of 10 | It goes on through the other half, the same pod. Its own half is whole again after 33 to 63 s |
+| Its server loses its power | 11 of 11 | It answers again on the other server, after 19.1 to 31.4 s |
+| Its server is cut off from everybody but its disks, and lives on | 23 of 23 | It answers again on the other server, after 17.5 to 29.9 s. From 7 s after the cut on, the old one confirmed nothing, also not to its own node |
+| That server comes back. When its half is up to date, the other node's machine is killed | 18 of 18, see below | The old half is up to date 46 to 89 s after the server is back. Then the database moves to it, after 14.5 to 30.9 s |
+| The server with the other half loses its power | 17 of 17 | It goes on, the same pod, never restarted. Nobody waited longer than 7.7 s |
+| The disk under it fails | 12 of 12 | It goes on through the other half, the same pod. Its own half is whole again after 33 to 63 s |
 
-**No row that the database had confirmed was missing**, in any of the 106 comparisons, the largest with 8,061 rows. And
-wherever both halves were there again, DRBD compared all of their blocks, 38 times, and found no difference.
+**No row that the database had confirmed was missing**, in any of the 128 comparisons, the largest with 8,061 rows. And
+wherever both halves were there again, DRBD compared all of their blocks, 48 times, and found no difference.
 
 These are all the runs ([1](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52914773339),
 [2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52917286206),
@@ -101,10 +101,11 @@ These are all the runs ([1](https://github.com/Alafedoyinsola/virtax-csi/actions
 [4](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52921329038),
 [5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52923717040),
 [6](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52928173566),
-[7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52930534353)) that came as far as breaking something, the red ones
+[7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52930534353),
+[8](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52999024695)) that came as far as breaking something, the red ones
 too. They are red for four reasons. In the first 5 cuts the old half did not get up to date in time: once because the driver
 let go of held writes too early, and DRBD then refused to join the halves, and 4 times because it copied at 250 KB/s. Both are
-mended, and the 14 cuts since then went through to the end. 5 runs went well, but the test did not accept a warning of DRBD's
+mended, and the 18 cuts since then went through to the end. 5 runs went well, but the test did not accept a warning of DRBD's
 that is explained below. And 2 ended before the test began: virtax did not let go of a disk, and an image could not be
 downloaded.
 
@@ -114,8 +115,8 @@ Both servers were on one GitHub runner, so this shows what is done, not how fast
 
 - **It is new.** Once, in 46 databases made on a mirrored volume during the [trial](spike/mirror.sh) that came before this,
   PostgreSQL found a damaged page right after the start, and the guest's kernel logged a failed write. It did not happen
-  again in 90 more databases and 192,963 writes that were read back, nor in the 44 databases of the runs above, and **I do
-  not know the cause**. That was with virtax 0.1.21; use 0.1.28.
+  again in 90 more databases and 192,963 writes that were read back, nor in the 51 databases of the runs above, and **I do
+  not know the cause**. That was with virtax 0.1.21; use 0.1.28 or newer.
 - The two nodes need DRBD 8.4, which virtax's own kernel does not have: run them as `--kind efi` machines, with Ubuntu
   24.04, `linux-modules-extra` and `drbd` in `/etc/modules-load.d`, as [`scripts/mirror-image.sh`](scripts/mirror-image.sh)
   does. Nodes without it work as before, for all other volumes.
@@ -165,7 +166,8 @@ half and does the one next thing it needs, [`fence.go`](internal/mirror/fence.go
 
 ## Install
 
-You need a virtax cluster (0.1.21 is what this is tested with, and 0.1.28 for mirrored volumes), and Kubernetes on its machines.
+You need a virtax cluster, and Kubernetes on its machines. This is tested with virtax 0.1.29, failover between two servers
+also with 0.1.21, and mirrored volumes with 0.1.28.
 
 1. **Label the nodes' machines** with `csi.virtax.dev/cluster=NAME`. A Kubernetes node has to have its machine's name,
    and the name has to be used once.
@@ -199,13 +201,15 @@ Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-
 kubectl apply -f deploy/virtax-csi.yaml
 ```
 
-That is all. [`e2e/upgrade.sh`](e2e/upgrade.sh) does it under a PostgreSQL that is written to, with the published images. It
-is done after 4 to 12 s. The database stays the same pod, never restarted, nobody waited longer than 0.3 s, and no confirmed
-row was missing. What v0.1.0 made works on: a volume grows and moves to another node, a snapshot is restored, and when the
-database's machine is killed, the database comes back on another node. ([The run](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52999310031): the two jobs to "here".)
+That is all. [`e2e/upgrade.sh`](e2e/upgrade.sh) does it under a PostgreSQL that is written to, with the published images, on
+clusters of 2 and 3 nodes. In all 5 runs of it ([2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52999310031) and [3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/53000634337))
+it was done after 4 to 12 s. The database stayed the same pod, never restarted, nobody waited longer than 1.1 s, and no
+confirmed row was missing. What v0.1.0 made works on: a volume grows and moves to another node, a snapshot is restored, and
+when the database's machine is killed, the database comes back on another node.
 
-- **Take this file, not the one of the tag `v0.2.0`.** On a cluster with only two nodes, that one never finishes: its second
-  controller waits for a third node. The red job of the same run shows it. Volumes work all the same, and applying this file mends it.
+- **Take this file, not the one of the tag `v0.2.0`.** On a cluster with only two nodes, that one never finishes, because its
+  second controller waits for a third node. The volumes work all the same. If you have applied it, apply this one: then it is
+  done after 4 s.
 - **Leave the broker as it is.** Its code is the same in both versions. To change its image, virtax has to restart the worker,
   and if there is only one worker, virtax refuses that until all of its machines are stopped.
 
