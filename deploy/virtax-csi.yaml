@@ -23,6 +23,73 @@ allowVolumeExpansion: true
 volumeBindingMode: WaitForFirstConsumer
 reclaimPolicy: Delete
 ---
+# Each volume is on two nodes, on two virtax servers, and outlives either. The nodes need the DRBD module: see the README.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: { name: virtax-mirrored }
+provisioner: csi.virtax.dev
+parameters: { mirrored: "true" }
+allowVolumeExpansion: false
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+---
+# One for each mirrored volume. The driver makes and removes them. Their status decides which half may go on without the
+# other, so nobody else should change it.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: { name: mirrors.csi.virtax.dev }
+spec:
+  group: csi.virtax.dev
+  scope: Cluster
+  names: { kind: Mirror, listKind: MirrorList, plural: mirrors, singular: mirror }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - { name: In use on, type: string, jsonPath: .status.primary }
+        - { name: Alone, type: string, jsonPath: .status.alone, description: the only node whose half has everything. Empty while both have it }
+        - { name: Halves, type: string, jsonPath: ".spec.halves[*].node" }
+        - { name: Age, type: date, jsonPath: .metadata.creationTimestamp }
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [size, number, halves]
+              x-kubernetes-validations: [{ rule: self == oldSelf, message: a mirror's spec never changes }]
+              properties:
+                size: { type: integer, format: int64 }
+                number: { type: integer, format: int64, minimum: 1, maximum: 50000 }
+                halves:
+                  type: array
+                  minItems: 2
+                  maxItems: 2
+                  items:
+                    type: object
+                    required: [node, disk]
+                    properties: { node: { type: string }, disk: { type: string } }
+            status:
+              type: object
+              properties:
+                made: { type: boolean }
+                primary: { type: string }
+                alone: { type: string }
+                asked: { type: integer, format: int64 }
+                removed: { type: boolean }
+                halves:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      address: { type: string }
+                      blank: { type: boolean }
+                      lost: { type: integer, format: int64 }
+                      state: { type: string }
+                      gone: { type: boolean }
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata: { name: controller, namespace: virtax-csi }
@@ -39,6 +106,8 @@ rules:
   - { apiGroups: [""], resources: [persistentvolumeclaims], verbs: [get, list, watch, update, patch] }
   - { apiGroups: [""], resources: [persistentvolumeclaims/status], verbs: [update, patch] }
   - { apiGroups: [""], resources: [nodes], verbs: [get, list, watch, update] } # update and delete are for failover
+  - { apiGroups: [""], resources: [nodes/status], verbs: [update] } # a silent node does not say that it uses a volume no more
+  - { apiGroups: [csi.virtax.dev], resources: [mirrors], verbs: [get, list, watch, create, update, delete] }
   - { apiGroups: [""], resources: [pods], verbs: [get, list, watch, delete] }
   - { apiGroups: [""], resources: [events], verbs: [get, list, watch, create, update, patch] }
   - { apiGroups: [storage.k8s.io], resources: [storageclasses, csinodes, volumeattributesclasses], verbs: [get, list, watch] }
@@ -53,6 +122,17 @@ kind: ClusterRoleBinding
 metadata: { name: virtax-csi-controller }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: virtax-csi-controller }
 subjects: [{ kind: ServiceAccount, name: controller, namespace: virtax-csi }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: virtax-csi-node }
+rules: [{ apiGroups: [csi.virtax.dev], resources: [mirrors], verbs: [get, list, update] }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: virtax-csi-node }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: virtax-csi-node }
+subjects: [{ kind: ServiceAccount, name: node, namespace: virtax-csi }]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -83,8 +163,11 @@ spec:
       containers:
         - name: driver
           image: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
-          args: [controller, --cluster=$(CLUSTER), --failover-after=5s, --v=2]
+          args: [controller, --cluster=$(CLUSTER), --failover-after=5s, --mirror-after=5s, --v=2]
           env:
+            # So that a connection that died with the network is noticed, and not used on.
+            - { name: HTTP2_READ_IDLE_TIMEOUT_SECONDS, value: "3" }
+            - { name: HTTP2_PING_TIMEOUT_SECONDS, value: "3" }
             - { name: VIRTAX_API, value: 10.64.255.210 } # the broker's address
             - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
             - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
@@ -118,14 +201,18 @@ spec:
     metadata: { labels: { app: virtax-csi-node } }
     spec:
       serviceAccountName: node
-      automountServiceAccountToken: false
+      hostNetwork: true # DRBD's tools reach the kernel from there only
       priorityClassName: system-node-critical
       tolerations: [{ operator: Exists }]
       containers:
         - name: driver
           image: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
-          args: [node, --v=2]
-          env: [{ name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }]
+          args: [node, --mirror-address=$(HOST_IP), --v=2]
+          env:
+            - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+            - { name: HOST_IP, valueFrom: { fieldRef: { fieldPath: status.hostIP } } }
+            - { name: HTTP2_READ_IDLE_TIMEOUT_SECONDS, value: "3" }
+            - { name: HTTP2_PING_TIMEOUT_SECONDS, value: "3" }
           securityContext: { privileged: true }
           volumeMounts:
             - { name: csi, mountPath: /csi }

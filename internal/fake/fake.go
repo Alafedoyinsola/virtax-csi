@@ -140,6 +140,13 @@ func (v *Virtax) Set(id string, is, wanted machine.Phase) {
 	v.machines[id].Phase, v.machines[id].Wanted = is, wanted
 }
 
+// Place puts a machine on a server.
+func (v *Virtax) Place(id, server string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.machines[id].On = &server
+}
+
 // Disks are all there are.
 func (v *Virtax) Disks() []*machine.Disk {
 	v.mu.Lock()

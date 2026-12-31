@@ -9,7 +9,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/Alafedoyinsol
 
 FROM alpine:3.22
 # blkid from util-linux, not busybox: mount-utils tells an empty disk from a used one by its exit code.
-RUN apk add --no-cache blkid e2fsprogs e2fsprogs-extra mount umount
+# drbd-utils are for mirrored volumes, and have the tools for DRBD 8.4, which is Linux's own.
+RUN apk add --no-cache blkid drbd-utils e2fsprogs e2fsprogs-extra mount umount && mkdir -p /run/lock /run/drbd /var/lib/drbd
 COPY --from=build /virtax-csi /virtax-csi
 COPY LICENSE /LICENSE
 ENTRYPOINT ["/virtax-csi"]

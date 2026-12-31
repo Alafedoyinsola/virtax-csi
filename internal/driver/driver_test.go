@@ -279,10 +279,10 @@ func TestUnstagingAFileSystemTouchesNoFileInIt(t *testing.T) {
 }
 
 func TestASerialNumberIsNeverCutOff(t *testing.T) {
-	if got := serial("dsk_8f10af0ea460fdbdf677"); got != "8f10af0ea460fdbdf677" {
+	if got := Serial("dsk_8f10af0ea460fdbdf677"); got != "8f10af0ea460fdbdf677" {
 		t.Fatal(got)
 	}
-	one, two := serial("dsk_8f10af0ea460fdbdf677aa"), serial("dsk_8f10af0ea460fdbdf677bb")
+	one, two := Serial("dsk_8f10af0ea460fdbdf677aa"), Serial("dsk_8f10af0ea460fdbdf677bb")
 	if one == two || len(one) > longestSerial || len(two) > longestSerial {
 		t.Fatal(one, two)
 	}

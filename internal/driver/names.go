@@ -15,9 +15,11 @@ const (
 	labelKey    = "csi.virtax.dev/key"    // stands for the name CSI gave, which finds the disk again after a crash
 	labelSource = "csi.virtax.dev/source" // the disk it was copied from
 	labelSize   = "csi.virtax.dev/size"   // the bytes asked for, which a copy may not have yet
+	labelMirror = "csi.virtax.dev/mirror" // the mirror that a half belongs to
 
 	kindVolume   = "volume"
 	kindSnapshot = "snapshot"
+	kindHalf     = "half" // of a mirrored volume
 
 	diskPrefix    = "dsk_"
 	machinePrefix = "mch_"
@@ -34,9 +36,9 @@ func key(cluster, kind, name string) string {
 	return hex.EncodeToString(sum[:20])
 }
 
-// serial is the name a disk is plugged in under, which is its serial number inside the machine. An id without its
+// Serial is the name a disk is plugged in under, which is its serial number inside the machine. An id without its
 // prefix is exactly as long as a serial number can be. The whole id is not: cut off, two disks could look the same.
-func serial(disk string) string {
+func Serial(disk string) string {
 	name := strings.TrimPrefix(disk, diskPrefix)
 	if len(name) > longestSerial {
 		sum := sha256.Sum256([]byte(name))

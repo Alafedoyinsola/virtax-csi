@@ -44,6 +44,11 @@ func (i identity) GetPluginCapabilities(context.Context, *csi.GetPluginCapabilit
 			Type: &csi.PluginCapability_Service_{Service: &csi.PluginCapability_Service{
 				Type: csi.PluginCapability_Service_CONTROLLER_SERVICE,
 			}},
+		}, &csi.PluginCapability{
+			// For mirrored volumes, which are on two nodes. A plain one can be used on any.
+			Type: &csi.PluginCapability_Service_{Service: &csi.PluginCapability_Service{
+				Type: csi.PluginCapability_Service_VOLUME_ACCESSIBILITY_CONSTRAINTS,
+			}},
 		})
 	}
 	return answer, nil

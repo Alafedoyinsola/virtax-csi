@@ -6,12 +6,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
+	"github.com/Alafedoyinsola/virtax-csi/internal/mirror"
 	"github.com/Alafedoyinsola/virtax-csi/internal/pb/cluster"
 	"github.com/Alafedoyinsola/virtax-csi/internal/pb/control/disk"
 	controlmachine "github.com/Alafedoyinsola/virtax-csi/internal/pb/control/machine"
@@ -27,13 +29,17 @@ const (
 )
 
 // Controller makes, copies and plugs disks. It runs once for a Kubernetes cluster, and may be killed at any moment:
-// everything it has to know again is in the labels of the disks.
+// everything it has to know again is in the labels of the disks, and for mirrored volumes in Kubernetes.
 type Controller struct {
 	csi.UnimplementedControllerServer
 	API     *virtax.Client
-	Cluster string // tells this Kubernetes cluster's disks from others on the same virtax
-	Most    int    // the disks one machine takes besides its boot disk
+	Cluster string       // tells this Kubernetes cluster's disks from others on the same virtax
+	Most    int          // the disks one machine takes besides its boot disk
+	Mirrors mirror.Store // nil when there are to be no mirrored volumes
+	// Able gives the nodes that can keep halves of mirrored volumes.
+	Able    func(ctx context.Context) ([]string, error)
 	locks   locks
+	numbers sync.Mutex
 }
 
 func (c *Controller) ControllerGetCapabilities(context.Context, *csi.ControllerGetCapabilitiesRequest) (*csi.ControllerGetCapabilitiesResponse, error) {
@@ -62,14 +68,20 @@ func (c *Controller) CreateVolume(ctx context.Context, request *csi.CreateVolume
 	if err := supported(request.GetVolumeCapabilities()); err != nil {
 		return nil, err
 	}
-	for name := range request.GetParameters() {
-		if !strings.HasPrefix(name, "csi.storage.k8s.io/") {
-			return nil, wrong("the driver has no parameter %q", name)
+	mirrored := false
+	for name, value := range request.GetParameters() {
+		if name == ParameterMirrored && (value == "true" || value == "false") {
+			mirrored = value == "true"
+		} else if !strings.HasPrefix(name, "csi.storage.k8s.io/") {
+			return nil, wrong("the driver has no parameter %q that can be %q", name, value)
 		}
 	}
 	size, limit, err := sized(request.GetCapacityRange())
 	if err != nil {
 		return nil, err
+	}
+	if mirrored {
+		return c.createMirrored(ctx, request, size, limit)
 	}
 	id := key(c.Cluster, kindVolume, request.GetName())
 	release, ok := c.locks.take(id)
@@ -200,6 +212,9 @@ func (c *Controller) ready(ctx context.Context, made *machine.Disk) (*machine.Di
 // mine is the disk with this id when this driver made it for this Kubernetes cluster, or nil. virtax also has disks
 // that machines boot from: an id somebody wrote into a PersistentVolume must not get those removed or plugged.
 func (c *Controller) mine(ctx context.Context, id, kind string) (*machine.Disk, error) {
+	if _, ok := mirror.NameOf(id); ok {
+		return nil, status.Errorf(codes.FailedPrecondition, "%s is a mirrored volume, which can be neither copied nor grown yet", id)
+	}
 	if !isDisk(id) {
 		return nil, nil
 	}
@@ -252,7 +267,11 @@ func (c *Controller) remove(ctx context.Context, id, kind string) error {
 }
 
 func (c *Controller) DeleteVolume(ctx context.Context, request *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
-	if err := c.remove(ctx, request.GetVolumeId(), kindVolume); err != nil {
+	if name, ok := mirror.NameOf(request.GetVolumeId()); ok {
+		if err := c.deleteMirrored(ctx, name); err != nil {
+			return nil, err
+		}
+	} else if err := c.remove(ctx, request.GetVolumeId(), kindVolume); err != nil {
 		return nil, err
 	}
 	return &csi.DeleteVolumeResponse{}, nil
@@ -269,6 +288,9 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, request *csi.C
 		return nil, wrong("virtax plugs no disk in read-only")
 	}
 	id := request.GetVolumeId()
+	if name, ok := mirror.NameOf(id); ok {
+		return c.publishMirrored(ctx, name, request.GetNodeId())
+	}
 	release, ok := c.locks.take(id)
 	if !ok {
 		return nil, busy(id)
@@ -284,48 +306,63 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, request *csi.C
 	if node == nil {
 		return nil, status.Errorf(codes.NotFound, "there is no machine for the node %q", request.GetNodeId())
 	}
+	if err := c.plug(ctx, node, id); err != nil {
+		return nil, err
+	}
+	return &csi.ControllerPublishVolumeResponse{PublishContext: map[string]string{SerialKey: Serial(id)}}, nil
+}
+
+// stopped reports whether virtax knows that a machine does not run and is not about to.
+func stopped(m *cluster.Placed) bool {
+	return m.GetPhase() == machine.Phase_PHASE_STOPPED && m.GetWanted() == machine.Phase_PHASE_STOPPED
+}
+
+// plug gives a disk to a node's machine, if it does not have it.
+func (c *Controller) plug(ctx context.Context, node *cluster.Placed, id string) error {
 	// Else a late call would give a dead node a disk again that failover has just taken from it.
-	if node.GetPhase() == machine.Phase_PHASE_STOPPED && node.GetWanted() == machine.Phase_PHASE_STOPPED {
-		return nil, status.Errorf(codes.Unavailable, "the machine %s of the node is stopped", node.GetId())
+	if stopped(node) {
+		return status.Errorf(codes.Unavailable, "the machine %s of the node is stopped", node.GetId())
 	}
 	holder, err := c.holder(ctx, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	answer := &csi.ControllerPublishVolumeResponse{PublishContext: map[string]string{SerialKey: serial(id)}}
 	if holder.GetId() == node.GetId() {
-		return answer, nil
+		return nil
 	}
 	if holder != nil {
 		// virtax knows what Kubernetes can only guess when a node goes silent: that the machine is stopped and nobody
 		// wants it to run. Then nothing can write to the disk any more, and it can be taken at once.
-		if holder.GetPhase() != machine.Phase_PHASE_STOPPED || holder.GetWanted() != machine.Phase_PHASE_STOPPED {
-			return nil, status.Errorf(codes.FailedPrecondition, "%s is plugged into %s (%s)", id, holder.GetId(), holder.GetName())
+		if !stopped(holder) {
+			return status.Errorf(codes.FailedPrecondition, "%s is plugged into %s (%s)", id, holder.GetId(), holder.GetName())
 		}
 		klog.Infof("taking %s from %s, which is stopped", id, holder.GetId())
 		if err := c.unplug(ctx, holder, id); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	// virtax takes more disks than a machine shows, and says nothing about those it does not show.
 	if has := len(blocks(node.GetShape())) - 1; has >= c.Most {
-		return nil, status.Errorf(codes.ResourceExhausted, "%s has %d disks, the most it takes", node.GetId(), has)
+		return status.Errorf(codes.ResourceExhausted, "%s has %d disks, the most it takes", node.GetId(), has)
 	}
 	_, err = virtax.Again(ctx, func() (*cluster.Placed, error) {
 		return c.API.Machines.Plug(ctx, &controlmachine.PlugRequest{Machine: node.GetId(), Device: &machine.Device{
-			Kind: &machine.Device_Block{Block: &machine.BlockDevice{Name: serial(id), Disk: id}},
+			Kind: &machine.Device_Block{Block: &machine.BlockDevice{Name: Serial(id), Disk: id}},
 		}})
 	})
-	if err != nil {
-		return nil, said("plugging "+id+" into "+node.GetId(), err)
-	}
-	return answer, nil
+	return said("plugging "+id+" into "+node.GetId(), err)
 }
 
 func (c *Controller) ControllerUnpublishVolume(ctx context.Context, request *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
 	id := request.GetVolumeId()
 	if id == "" {
 		return nil, wrong("no volume is named")
+	}
+	if name, ok := mirror.NameOf(id); ok {
+		if err := c.unpublishMirrored(ctx, name, request.GetNodeId()); err != nil {
+			return nil, err
+		}
+		return &csi.ControllerUnpublishVolumeResponse{}, nil
 	}
 	release, ok := c.locks.take(id)
 	if !ok {
@@ -417,7 +454,11 @@ func (c *Controller) ValidateVolumeCapabilities(ctx context.Context, request *cs
 	if request.GetVolumeId() == "" || len(request.GetVolumeCapabilities()) == 0 {
 		return nil, wrong("a volume and its capabilities have to be given")
 	}
-	if _, err := c.volume(ctx, request.GetVolumeId()); err != nil {
+	if name, ok := mirror.NameOf(request.GetVolumeId()); ok {
+		if _, err := c.mirrored(ctx, name); err != nil {
+			return nil, err
+		}
+	} else if _, err := c.volume(ctx, request.GetVolumeId()); err != nil {
 		return nil, err
 	}
 	if err := supported(request.GetVolumeCapabilities()); err != nil {
@@ -547,7 +588,7 @@ func (c *Controller) page(ctx context.Context, kind, after string, most int32, w
 	if most < 0 {
 		return nil, "", wrong("a page cannot have %d entries", most)
 	}
-	if after != "" && !isDisk(after) {
+	if _, mirrored := mirror.NameOf(after); after != "" && !isDisk(after) && !mirrored {
 		return nil, "", status.Errorf(codes.Aborted, "%q is no token of this driver", after)
 	}
 	all, err := c.disks(ctx, map[string]string{virtax.LabelCluster: c.Cluster, labelKind: kind}, func(a, b *machine.Disk) int {
@@ -555,6 +596,18 @@ func (c *Controller) page(ctx context.Context, kind, after string, most int32, w
 	})
 	if err != nil {
 		return nil, "", said("listing", err)
+	}
+	if kind == kindVolume && c.Mirrors != nil {
+		mirrors, err := c.Mirrors.List(ctx)
+		if err != nil {
+			return nil, "", kubed("listing the mirrors", err)
+		}
+		slices.SortFunc(mirrors, func(a, b *mirror.Mirror) int { return cmp.Compare(a.Name, b.Name) })
+		for _, one := range mirrors { // their ids come after those of all disks
+			if !one.Status.Removed {
+				all = append(all, &machine.Disk{Id: one.ID(), Size: uint64(one.Spec.Size)})
+			}
+		}
 	}
 	all = slices.DeleteFunc(all, func(one *machine.Disk) bool {
 		return one.GetId() <= after || wanted != nil && !wanted(one)

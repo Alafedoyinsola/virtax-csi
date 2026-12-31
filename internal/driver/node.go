@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Alafedoyinsola/virtax-csi/internal/host"
+	"github.com/Alafedoyinsola/virtax-csi/internal/mirror"
 )
 
 // blockFile is the name of a raw volume's device in its staging directory.
@@ -30,18 +31,31 @@ type Machine interface {
 	Usage(path string) (host.Usage, error)
 }
 
+// Mirrors makes the mirrored volumes with a half on this node usable here. mirror.Agent is the real one.
+type Mirrors interface {
+	Take(ctx context.Context, name string) (device string, err error)
+	Release(ctx context.Context, name string) error
+}
+
 // Node mounts what the controller plugged in. It runs on every node, and never calls virtax: it needs no key.
 type Node struct {
 	csi.UnimplementedNodeServer
 	ID      string
 	Most    int
 	Machine Machine
+	Mirrors Mirrors       // nil when the node's kernel cannot keep a half
 	Waits   time.Duration // for a disk to show up
 	locks   locks
 }
 
 func (n *Node) NodeGetInfo(context.Context, *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
-	return &csi.NodeGetInfoResponse{NodeId: n.ID, MaxVolumesPerNode: int64(n.Most)}, nil
+	labels := map[string]string{TopologyNode: n.ID}
+	if n.Mirrors != nil {
+		labels[TopologyMirrors] = "yes" // and no label is no: Kubernetes refuses a node whose label changes its value
+	}
+	return &csi.NodeGetInfoResponse{
+		NodeId: n.ID, MaxVolumesPerNode: int64(n.Most), AccessibleTopology: &csi.Topology{Segments: labels},
+	}, nil
 }
 
 func (n *Node) NodeGetCapabilities(context.Context, *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
@@ -64,15 +78,32 @@ func failed(doing string, err error) error {
 }
 
 func (n *Node) device(ctx context.Context, volume string, publish map[string]string) (string, error) {
+	if name, ok := mirror.NameOf(volume); ok {
+		return n.mirrored(ctx, volume, name)
+	}
 	number := publish[SerialKey]
 	if number == "" {
-		number = serial(volume)
+		number = Serial(volume)
 	}
 	ctx, stop := context.WithTimeout(ctx, n.Waits)
 	defer stop()
 	device, err := n.Machine.Device(ctx, number)
 	if err != nil {
 		return "", status.Errorf(codes.NotFound, "looking for %s: %v", volume, err)
+	}
+	return device, nil
+}
+
+func (n *Node) mirrored(ctx context.Context, volume, name string) (string, error) {
+	if n.Mirrors == nil {
+		return "", status.Error(codes.FailedPrecondition, "this node keeps no halves of mirrored volumes")
+	}
+	// Longer than for a disk: the first time, both halves have to be made blank and joined.
+	ctx, stop := context.WithTimeout(ctx, 3*n.Waits)
+	defer stop()
+	device, err := n.Mirrors.Take(ctx, name)
+	if err != nil {
+		return "", status.Errorf(codes.Unavailable, "taking %s: %v", volume, err)
 	}
 	return device, nil
 }
@@ -119,7 +150,7 @@ func (n *Node) NodeStageVolume(ctx context.Context, request *csi.NodeStageVolume
 	return &csi.NodeStageVolumeResponse{}, nil
 }
 
-func (n *Node) NodeUnstageVolume(_ context.Context, request *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
+func (n *Node) NodeUnstageVolume(ctx context.Context, request *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	id, path := request.GetVolumeId(), request.GetStagingTargetPath()
 	if id == "" || path == "" {
 		return nil, wrong("a volume and a staging path have to be given")
@@ -143,6 +174,11 @@ func (n *Node) NodeUnstageVolume(_ context.Context, request *csi.NodeUnstageVolu
 	}
 	if err != nil {
 		return nil, failed("unmounting "+id, err)
+	}
+	if name, ok := mirror.NameOf(id); ok && n.Mirrors != nil {
+		if err := n.Mirrors.Release(ctx, name); err != nil {
+			return nil, failed("letting go of "+id, err)
+		}
 	}
 	return &csi.NodeUnstageVolumeResponse{}, nil
 }
