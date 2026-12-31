@@ -5,6 +5,7 @@
 # usage: mirror.sh power  DIRECTORY   the database's server loses its power
 #        mirror.sh cutoff DIRECTORY   it is cut off from everybody, and lives on. Then it comes back, and the other node dies
 #        mirror.sh second DIRECTORY   the server that dies is the other one, which has only the second half
+#        mirror.sh demo   DIRECTORY   records e2e/scenes-mirror.sh, the second part of the video, in which it loses its power
 #        DIRECTORY is where scripts/mirror-image.sh has put the nodes' image and its key
 set -Euo pipefail
 . "$(dirname "$0")/../spike/lib.sh"
@@ -126,6 +127,13 @@ same() { # when: DRBD compares every block of the one with the other's
   if [ "$differ" = 0 ] && [ -n "$compared" ]; then pass "The halves are the same, block for block, $1" "$compared"; else fail "The halves are the same, block for block, $1" "KiB that differ: '$differ'; $compared"; fi
 }
 power_off() { sudo pkill -KILL -f '^qemu-system-x86_64 -name worker-1'; ! pgrep -f '^qemu-system-x86_64 -name worker-1'; }
+
+if [ "$part" = demo ]; then
+  declare -p node > .nodes
+  python3 e2e/record.py results/mirror.cast bash e2e/scenes-mirror.sh || fail "The scenes" "one of them failed"
+  in_use_nowhere_else "Afterwards" node-2; intact "Afterwards"; kernel 2
+  finish; exit
+fi
 
 if [ "$part" = power ]; then
   survive "The server loses its power" 3 power_off

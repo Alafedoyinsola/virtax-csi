@@ -1,23 +1,20 @@
 name: demo
-# Records e2e/scenes.sh on a real virtax, and makes a video of it.
+# Records e2e/scenes.sh on one virtax server and e2e/scenes-mirror.sh on two, and makes one video of them.
 on:
   push:
     branches: [demo]
-    paths: [e2e/scenes.sh, e2e/demo.sh, e2e/record.py, e2e/database.yaml, .github/workflows/demo.yml]
+    paths: [e2e/show.sh, e2e/scenes.sh, e2e/scenes-mirror.sh, e2e/demo.sh, e2e/mirror.sh, e2e/record.py, e2e/join.py, e2e/database.yaml, .github/workflows/demo.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: demo-${{ github.ref }}
   cancel-in-progress: true
+env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.2.0" }
 jobs:
-  demo:
+  plain:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      IMAGE: ghcr.io/alafedoyinsola/virtax-csi:v0.2.0
-      AGG: https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl
-      AGG_SHA256: ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390
     steps:
       - uses: actions/checkout@v4
       - name: build, and install virtax
@@ -27,9 +24,58 @@ jobs:
           wait $image || { cat build.log; exit 1; }
       - run: bash scripts/install-broker.sh demo "$IMAGE"
       - run: bash e2e/demo.sh
-      - name: video
+      - uses: actions/upload-artifact@v4
         if: always()
+        with: { name: "${{ job.status == 'success' && 'cast-plain' || 'failed-plain' }}", path: results/ }
+  mirrored: # Works on Intel processors only, as mirrored.yml says, and which one a runner has is luck.
+    strategy:
+      fail-fast: false
+      matrix: { try: [1, 2, 3, 4, 5, 6, 7, 8] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { VIRTAX_VERSION: "0.1.28" }
+    steps:
+      - name: processor
+        id: processor
         run: |
+          grep -m1 "model name" /proc/cpuinfo
+          if grep -q GenuineIntel /proc/cpuinfo; then echo "works=yes" >> "$GITHUB_OUTPUT"
+          else echo "Not run: this runner's processor is not Intel's." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/checkout@v4
+        if: steps.processor.outputs.works
+      - name: build, the nodes' image, and virtax on two servers
+        if: steps.processor.outputs.works
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -yqq qemu-utils cloud-guest-utils >/dev/null
+          docker build -q -t "$IMAGE" --build-arg VERSION="${GITHUB_SHA::7}" . > build.log 2>&1 & driver=$!
+          bash scripts/mirror-image.sh "$RUNNER_TEMP/mirror" v1.37.4+k3s1 > image.log 2>&1 & image=$!
+          bash scripts/install-two.sh & two=$!
+          wait $driver || { cat build.log; exit 1; }
+          wait $image || { cat image.log; exit 1; }
+          wait $two
+      - run: bash scripts/install-broker.sh demo "$IMAGE"
+        if: steps.processor.outputs.works
+      - run: bash e2e/mirror.sh demo "$RUNNER_TEMP/mirror"
+        if: steps.processor.outputs.works
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.processor.outputs.works
+        with: { name: "${{ job.status == 'success' && 'cast-mirror' || 'failed-mirror' }}-${{ matrix.try }}", path: results/ }
+  video:
+    needs: [plain, mirrored]
+    if: ${{ !cancelled() && needs.plain.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      AGG: https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl
+      AGG_SHA256: ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "cast-*", path: casts }
+      - run: |
+          second=$(ls casts/cast-mirror-*/mirror.cast | head -n 1)
+          [ -n "$second" ] || { echo "::error::no runner had an Intel processor: run this again"; exit 1; }
+          echo "the second part is $second"; mkdir results; python3 e2e/join.py results/demo.cast casts/cast-plain/plain.cast "$second"
           sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg fonts-dejavu-core >/dev/null
           curl -fsSLo agg "$AGG" && echo "$AGG_SHA256  agg" | sha256sum -c && chmod +x agg
           ./agg --font-family "DejaVu Sans Mono" --font-size 32 --idle-time-limit 3 --last-frame-duration 3 --fps-cap 15 results/demo.cast results/demo.gif

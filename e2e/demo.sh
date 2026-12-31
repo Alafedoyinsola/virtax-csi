@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets up three nodes and the database, and records e2e/scenes.sh, which shows the driver on them.
+# Sets up three nodes and the database, and records e2e/scenes.sh, the first part of the video, on them.
 set -Euo pipefail
 . "$(dirname "$0")/../spike/lib.sh"
 nodes=3 memory=2560M
@@ -14,5 +14,5 @@ kube wait --for=jsonpath='{.status.phase}'=Succeeded pod/pull-2 pod/pull-3 --tim
 kube delete pod pull-2 pull-3 >/dev/null
 kube exec db-0 -- sync # see failover.sh
 declare -p node > .nodes
-python3 e2e/record.py results/demo.cast bash e2e/scenes.sh || fail "The scenes" "one of them failed"
+python3 e2e/record.py results/plain.cast bash e2e/scenes.sh || fail "The scenes" "one of them failed"
 finish
