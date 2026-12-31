@@ -94,14 +94,31 @@ rate() { local a b; a=$(written); sleep 10; b=$(written); echo $(((b - a) / 10))
 note "Rows confirmed in a second, each with a connection of its own" "$(rate)"
 
 complaints='I/O error|WARNING: CPU|BUG:|EXT4-fs error|local WRITE IO error'
+# Without the one known warning. When DRBD goes on without the other half, its w_after_conn_state_ch writes to the disk
+# under rcu_read_lock, in Linux 6.8 and in the newest. With CONFIG_PREEMPT_RCU, which Ubuntu has, the lock holds meanwhile.
+unknown() {
+  awk '/cut here/ { block = ""; inside = 1 } !inside { print; next } { block = block $0 "\n" }
+    /end trace/ { inside = 0; if (block !~ /rcu_note_context_switch/ || block !~ /drbd_uuid_new_current/ || block !~ /w_after_conn_state_ch/) printf "%s", block }
+    END { if (inside) printf "%s", block }' "$1"
+}
 kernel() { # node: errors that nobody asks for would make the rest worthless
   local found; ask "$1" dmesg > "results/dmesg-$part-node-$1.txt"
   [ -s "results/dmesg-$part-node-$1.txt" ] || { fail "The kernel of node-$1 has no complaints" "it cannot be asked"; return; }
-  found=$(grep -E "$complaints" "results/dmesg-$part-node-$1.txt")
+  found=$(unknown "results/dmesg-$part-node-$1.txt" | grep -E "$complaints")
+  grep -q 'rcu_note_context_switch' "results/dmesg-$part-node-$1.txt" && note "The kernel of node-$1 warns of a sleep under a lock" "known, from DRBD itself; any other counts as a complaint"
   [ -z "$found" ] && pass "The kernel of node-$1 has no complaints" ok || { fail "The kernel of node-$1 has no complaints" "$(wc -l <<<"$found"), the first: $(head -n 1 <<<"$found")"; grep -B3 -A40 'cut here' "results/dmesg-$part-node-$1.txt" | head -n 120; }
 }
 tainted() { kube get node "node-$1" -o 'jsonpath={.spec.taints[*].key}' | grep -q csi.virtax.dev/out-of-date; }
 in_use_nowhere_else() { is "$1: who has everything" "$2" "$(alone)"; is "$1: the volume is in use on" "$2" "$(status .status.primary)"; }
+healed() { whole && ! tainted "$1"; }
+same() { # when: DRBD compares every block of the one with the other's
+  local n differ compared; n=$(status .spec.number)
+  ask 2 "drbdsetup verify $n" >/dev/null; sleep 2
+  verified() { ask 2 "sed -n '/^ *$n:/p' /proc/drbd" | grep -q cs:Connected; }
+  within 120 verified || { fail "The halves are the same, block for block, $1" "they are still compared"; return; }
+  differ=$(ask 2 "sed -nE '/^ *$n:/,/oos/s/.* oos:([0-9]+).*/\1/p' /proc/drbd"); compared=$(ask 2 "dmesg | grep -oE 'Online verify done.*' | tail -n 1")
+  if [ "$differ" = 0 ] && [ -n "$compared" ]; then pass "The halves are the same, block for block, $1" "$compared"; else fail "The halves are the same, block for block, $1" "KiB that differ: '$differ'; $compared"; fi
+}
 power_off() { sudo pkill -KILL -f '^qemu-system-x86_64 -name worker-1'; ! pgrep -f '^qemu-system-x86_64 -name worker-1'; }
 
 if [ "$part" = power ]; then
@@ -113,9 +130,19 @@ if [ "$part" = power ]; then
 fi
 
 if [ "$part" = second ]; then
-  say "the server with the second half loses its power"
   is "The database is on" node-2 "$(where)"
   pod() { kube get pod db-0 -o 'jsonpath={.metadata.uid} on {.spec.nodeName}, restarts: {.status.containerStatuses[0].restartCount}'; }
+  say "the disk under the database fails"
+  # As DRBD does by itself when a write is refused: it lets go of the disk, and works through the other half.
+  was=$(pod) before=$(written) t=$(now); ask 2 "drbdsetup detach $(status .spec.number) --force && echo yes" | grep -q yes || give_up "Its disk is taken away" "it is not"
+  copied() { ask 2 dmesg | awk '/Failed -> Diskless/ { gone = 1 } gone && /Resync done/ { back = 1 } END { exit !back }'; }
+  mended() { copied && healed 2; }
+  within 180 mended && pass "It has its disk again, with everything" "after $((($(now) - t) / 1000)) s" || give_up "It has its disk again, with everything" "it has not"
+  within 30 beyond $((before + 50)) && pass "The database went on" "$(($(written) - before)) rows since" || give_up "The database went on" "it did not"
+  is "The pod was never restarted" "$was" "$(pod)"
+  same "after its disk failed"; intact "After its disk failed"
+
+  say "the server with the second half loses its power"
   was=$(pod) before=$(written); power_off || give_up "The server is dead" "it is not"
   within 60 beyond $((before + 100)) || { why 2>&1; give_up "The database goes on" "it does not, after 60 s"; }
   gap=$(kube exec writer -- awk -v from="$before" 'NR > from && $2 - last > most { most = $2 - last } { last = $2 } END { printf "%.1f", most }' /acknowledged)
@@ -155,16 +182,7 @@ missing=$(comm -23 /tmp/own /tmp/there | wc -l)
 [ "$missing" = 0 ] && [ "$(wc -l < /tmp/own)" -gt 50 ] && pass "Rows that its own node got confirmed, and that are missing" "0 of $(wc -l < /tmp/own)" || fail "Rows that its own node got confirmed, and that are missing" "$missing of $(wc -l < /tmp/own)"
 
 say "the old half is brought up to date"
-healed() { whole && ! tainted "$1"; }
 within 180 healed 3 && pass "Both halves have everything again, and pods may go to the node" "$((($(now) - t) / 1000)) s after the server was back" || give_up "Both halves have everything again" "they do not"
-same() { # when: DRBD compares every block of the one with the other's
-  local n differ compared; n=$(status .spec.number)
-  ask 2 "drbdsetup verify $n" >/dev/null; sleep 2
-  verified() { ask 2 "sed -n '/^ *$n:/p' /proc/drbd" | grep -q cs:Connected; }
-  within 120 verified || { fail "The halves are the same, block for block, $1" "they are still compared"; return; }
-  differ=$(ask 2 "sed -nE '/^ *$n:/,/oos/s/.* oos:([0-9]+).*/\1/p' /proc/drbd"); compared=$(ask 2 "dmesg | grep -oE 'Online verify done.*' | tail -n 1")
-  if [ "$differ" = 0 ] && [ -n "$compared" ]; then pass "The halves are the same, block for block, $1" "$compared"; else fail "The halves are the same, block for block, $1" "KiB that differ: '$differ'; $compared"; fi
-}
 same "after the cut"
 intact "Both halves"; kernel 2
 
