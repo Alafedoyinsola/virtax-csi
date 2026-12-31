@@ -1,6 +1,6 @@
 # Sourced after cluster.sh, with three nodes: a database on node-3 that is written to from node-1, and what to ask of them.
 say "a database on node-3, and somebody who writes to it"
-apply < e2e/database.yaml
+apply < "${database:-e2e/database.yaml}"
 # The other node has the image too, so that what is timed is not a download.
 apply <<'Y'
 { apiVersion: v1, kind: Pod, metadata: { name: pull }, spec: { restartPolicy: Never, nodeSelector: { kubernetes.io/hostname: node-2 }, containers: [{ name: pull, image: "docker.io/library/postgres:17-alpine", command: ["true"] }] } }

@@ -1,0 +1,57 @@
+name: mirrored volumes
+# e2e/mirror.sh on two virtax servers. It works only on a runner with an Intel processor (scripts/install-two.sh says
+# why), and which one a job gets is luck. So each part is tried a few times over, and a job on another processor ends at
+# once and says so: a green one has tested something only if its summary has a table.
+on:
+  push:
+    branches: [mirrored-volumes]
+    paths: ["**.go", go.*, Dockerfile, deploy/**, e2e/**, scripts/mirror-image.sh, scripts/install-two.sh, .github/workflows/mirrored.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mirrored-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  kubernetes:
+    strategy:
+      fail-fast: false
+      matrix: { part: [power, cutoff, second], try: [1, 2, 3, 4] }
+    name: ${{ matrix.part }}, ${{ matrix.try }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0", VIRTAX_VERSION: "0.1.28" }
+    steps:
+      - name: processor
+        id: processor
+        run: |
+          grep -m1 "model name" /proc/cpuinfo
+          if grep -q GenuineIntel /proc/cpuinfo; then echo "works=yes" >> "$GITHUB_OUTPUT"
+          else echo "Not run: this runner's processor is not Intel's." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/checkout@v4
+        if: steps.processor.outputs.works
+      - name: build, the nodes' image, and virtax on two servers
+        if: steps.processor.outputs.works
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -yqq qemu-utils cloud-guest-utils >/dev/null
+          docker build -q -t "$IMAGE" --build-arg VERSION="${GITHUB_SHA::7}" . > build.log 2>&1 & driver=$!
+          bash scripts/mirror-image.sh "$RUNNER_TEMP/mirror" v1.37.4+k3s1 > image.log 2>&1 & image=$!
+          bash scripts/install-two.sh & two=$!
+          wait $driver || { cat build.log; exit 1; }
+          wait $image || { cat image.log; exit 1; }
+          wait $two
+          cat image.log
+      - run: bash scripts/install-broker.sh demo "$IMAGE"
+        if: steps.processor.outputs.works
+      - run: bash e2e/mirror.sh ${{ matrix.part }} "$RUNNER_TEMP/mirror"
+        if: steps.processor.outputs.works
+      - name: logs
+        if: failure() && steps.processor.outputs.works
+        run: |
+          free -h; df -h /
+          sudo sh -c 'tail -n 30 /var/lib/virtax/services/host/virtax-csi/log || tail -n 30 /var/lib/virtax/services/host/virtax-csi/log/*' || true
+          sudo journalctl --no-pager -n 40 -u virtax-worker -u virtax-storage -u virtax-control | cut -c1-300 || true
+          timeout 20 ssh -o ConnectTimeout=5 ubuntu@10.9.0.21 "sudo journalctl --no-pager -n 40 -u virtax-worker -u virtax-storage | cut -c1-300; free -h" || true
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.processor.outputs.works
+        with: { name: "mirrored-${{ matrix.part }}-${{ matrix.try }}", path: results/, if-no-files-found: ignore }

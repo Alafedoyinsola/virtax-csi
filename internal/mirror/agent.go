@@ -143,7 +143,12 @@ func (a *Agent) Tend(ctx context.Context, m *Mirror) error {
 		return a.raise(ctx, m, other, device)
 	}
 	switch {
-	case m.Status.Made && m.Status.Alone != other.Node && state.Disk == diskless:
+	case m.Status.Made && m.Status.Alone != a.Node && state.Disk == upToDate && state.PeerDisk == blank:
+		// The other half is being copied from this one, or was until the link broke. It is of no use before that is done,
+		// whatever was decided before.
+		_, err := Change(ctx, a.Store, m.Name, func(m *Mirror) error { m.Status.Alone = ""; return m.Claim(a.Node) })
+		return err
+	case m.Status.Made && m.Status.Alone != other.Node && (state.Disk == diskless || state.Disk == blank):
 		return a.handOver(ctx, m.Name)
 	case state.Role != primary && state.Disk == diskless:
 		return a.Kernel.Down(ctx, m) // and up again the next time
@@ -274,8 +279,9 @@ func (a *Agent) heal(ctx context.Context, name string) error {
 	return err
 }
 
-// handOver is for a half whose disk failed: this server refused a write. What is confirmed from now on is at the other half
-// only, if that is good. This has to be known before the disk is used again, or it would be taken for a good one.
+// handOver is for a half that is not whole: it is being copied to, or its disk failed because this server refused a write.
+// Then what is confirmed from now on is at the other half only, if that is good. This has to be known before the disk is
+// used again, or it would be taken for a good one.
 func (a *Agent) handOver(ctx context.Context, name string) error {
 	m, err := a.Store.Get(ctx, name)
 	if err != nil {
@@ -283,16 +289,16 @@ func (a *Agent) handOver(ctx context.Context, name string) error {
 	}
 	_, other, _ := m.Half(a.Node)
 	state, err := a.Kernel.State(m.Spec.Number)
-	if err != nil || state.Disk != diskless || m.Status.Alone == other.Node {
+	if err != nil || state.Disk != diskless && state.Disk != blank || m.Status.Alone == other.Node {
 		return err
 	}
 	switch {
-	case m.Status.Alone == "" || state.Linked() && state.PeerDisk == upToDate:
+	case m.Status.Alone == "" || state.Disk == blank || state.Linked() && state.PeerDisk == upToDate:
 		m.Status.Alone = ""
 		if err := m.Claim(other.Node); err != nil {
 			return err
 		}
-		klog.Warningf("the disk of %s failed here: the other half has everything now", name)
+		klog.Warningf("the half of %s here is %s: only the other one has everything now", name, state.Disk)
 		_, err = a.Store.Update(ctx, m)
 		return err
 	case !state.Linked():

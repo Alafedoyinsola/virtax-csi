@@ -42,6 +42,7 @@ type side struct {
 	held       bool
 	broken     bool  // the program got errors, and its file system is dead until it is mounted anew
 	fenced     bool  // the other one is known to be out of date
+	ahead      bool  // the other one was being copied to from here, and that was not finished
 	spoiled    bool  // a copy to this one was begun and not finished. It is written on the disk, as are the next two
 	data       []int // the writes it has
 	history    []int // DRBD's generations: a new one begins when a half goes on without the other
@@ -101,7 +102,7 @@ func (w *model) part() {
 		if s.alive && s.up && s.role == primary && !(syncing && s == source) {
 			s.held = true
 		}
-		s.fenced = false
+		s.fenced, s.ahead = false, syncing && s == source
 	}
 }
 
@@ -162,7 +163,7 @@ func (w *model) meet() {
 		hangUp("the one in use is the older one")
 		return
 	}
-	a.fenced, b.fenced = false, false
+	a.fenced, b.fenced, a.ahead, b.ahead = false, false, false, false
 	if from == nil {
 		w.link, a.disk, b.disk = "Connected", upToDate, upToDate
 	} else {
@@ -233,7 +234,7 @@ func (w *model) write() {
 }
 
 func (s *side) stop() {
-	s.up, s.alone, s.role, s.held, s.fenced, s.broken = false, false, "", false, false, false
+	s.up, s.alone, s.role, s.held, s.fenced, s.ahead, s.broken = false, false, "", false, false, false, false
 }
 
 // crash loses what was not confirmed, or not.
@@ -276,6 +277,8 @@ func (k kernel) State(int64) (mirror.State, error) {
 	}
 	if k.link != "" {
 		state.PeerRole, state.PeerDisk = peer.role, peer.disk
+	} else if s.ahead {
+		state.PeerDisk = inconsistent
 	} else if s.fenced {
 		state.PeerDisk = "Outdated"
 	}
@@ -581,7 +584,7 @@ func (w *model) happen() {
 		}
 	case 11:
 		// The taint keeps it from a node whose half is out of date.
-		if w.rand.IntN(4) == 0 && w.pod.alive && w.pod.api && !w.pod.held && w.mirror().Status.Alone != w.other(w.pod).name {
+		if w.rand.IntN(4) == 0 && w.pod.alive && w.pod.api && !w.pod.held && w.mirror().Status.Alone != w.pod.name {
 			w.note("the pod is moved from %s", w.pod.name)
 			if w.open == w.pod {
 				w.open = nil
