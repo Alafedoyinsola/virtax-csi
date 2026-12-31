@@ -40,6 +40,7 @@ type side struct {
 	up, alone  bool // alone: it hung up, and waits to be told to connect
 	role, disk string
 	held       bool
+	broken     bool  // the program got errors, and its file system is dead until it is mounted anew
 	fenced     bool  // the other one is known to be out of date
 	spoiled    bool  // a copy to this one was begun and not finished. It is written on the disk, as are the next two
 	data       []int // the writes it has
@@ -232,7 +233,7 @@ func (w *model) write() {
 }
 
 func (s *side) stop() {
-	s.up, s.alone, s.role, s.held, s.fenced = false, false, "", false, false
+	s.up, s.alone, s.role, s.held, s.fenced, s.broken = false, false, "", false, false, false
 }
 
 // crash loses what was not confirmed, or not.
@@ -363,7 +364,7 @@ func (k kernel) Do(ctx context.Context, m *mirror.Mirror, verb string, options .
 		if s.held || k.open == s {
 			return errors.New("it is in use")
 		}
-		s.role = secondary
+		s.role, s.broken = secondary, false
 	case "attach":
 		if k.link != "Connected" || s.disk != diskless || k.other(s).disk != upToDate {
 			return errors.New("it cannot be attached now")
@@ -378,6 +379,8 @@ func (k kernel) Do(ctx context.Context, m *mirror.Mirror, verb string, options .
 				k.onward()
 				k.check(s, "when it resumed")
 				k.settle(s)
+			} else {
+				s.broken = true
 			}
 		}
 	default:
@@ -516,7 +519,7 @@ func (w *model) control() {
 		m, _ = w.takeover.Decide(w.t.Context(), m)
 	}
 	peer := w.other(w.pod)
-	if m.Status.Alone == peer.name && m.Status.Primary == w.pod.name && m.Status.Halves[peer.name].Lost > 0 {
+	if m.Status.Alone == peer.name && m.Status.Primary == w.pod.name && (m.Status.Halves[peer.name].Lost > 0 || m.Status.Halves[w.pod.name].Failed) {
 		w.note("the pod leaves %s", w.pod.name)
 		w.unpublish()
 		w.pod = peer
@@ -577,7 +580,8 @@ func (w *model) happen() {
 			w.inside = before
 		}
 	case 11:
-		if w.rand.IntN(4) == 0 && w.pod.alive && w.pod.api && !w.pod.held {
+		// The taint keeps it from a node whose half is out of date.
+		if w.rand.IntN(4) == 0 && w.pod.alive && w.pod.api && !w.pod.held && w.mirror().Status.Alone != w.other(w.pod).name {
 			w.note("the pod is moved from %s", w.pod.name)
 			if w.open == w.pod {
 				w.open = nil
@@ -674,7 +678,7 @@ func play(t *testing.T, seed uint64) (alone, writes int64) {
 	if w.lost != "" {
 		w.fatal(seed, w.lost)
 	}
-	if !m.Status.Made || m.Status.Alone != "" || w.link != "Connected" || w.open != w.pod || w.pod.held {
+	if !m.Status.Made || m.Status.Alone != "" || w.link != "Connected" || w.open != w.pod || w.pod.held || w.pod.broken {
 		w.fatal(seed, "it did not recover")
 	}
 	if !slices.Equal(w.sides[0].data, w.sides[1].data) {

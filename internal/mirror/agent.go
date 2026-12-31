@@ -117,6 +117,7 @@ func (a *Agent) Tend(ctx context.Context, m *Mirror) error {
 	}
 	if err := a.say(ctx, m.Name, func(m *Mirror, mine *Seen) {
 		mine.Address, mine.State = a.Address, state.String()
+		mine.Failed = mine.Failed && state.Role == primary
 		switch {
 		case !m.Status.Made || state.Linked():
 			mine.Lost = 0
@@ -203,7 +204,7 @@ func (a *Agent) join(ctx context.Context, m *Mirror, state State) error {
 // yield is for a half that is out of date. What was written here and never confirmed is thrown away.
 func (a *Agent) yield(ctx context.Context, m *Mirror, state State) error {
 	switch {
-	case state.Linked() && state.Role == primary && state.Disk == diskless:
+	case state.Linked() && state.Role == primary && state.Disk == diskless && !m.Status.Halves[a.Node].Failed:
 		return a.Kernel.Do(ctx, m, "attach") // its disk failed while it was in use: that is tried again, under way
 	case state.Linked():
 		return nil // it is brought up to date
@@ -211,6 +212,9 @@ func (a *Agent) yield(ctx context.Context, m *Mirror, state State) error {
 		// Whoever still uses it hangs on writes that will never be confirmed. With the disk taken away they fail, and
 		// then the pod can be stopped and the volume unmounted. DRBD does not join again before it was down.
 		klog.Warningf("%s went on at the other node: what still uses it here gets errors", m.Name)
+		if err := a.say(ctx, m.Name, func(_ *Mirror, mine *Seen) { mine.Failed = true }); err != nil {
+			return err
+		}
 		if state.Disk != diskless {
 			if err := a.Kernel.Do(ctx, m, "detach", "--force"); err != nil {
 				return err

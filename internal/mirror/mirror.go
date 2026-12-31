@@ -69,10 +69,11 @@ type Status struct {
 // Seen is what a node says of its half.
 type Seen struct {
 	Address string `json:"address,omitempty"`
-	Blank   bool   `json:"blank,omitempty"` // it has been made all zeros, and has DRBD's own data
-	Lost    int64  `json:"lost,omitempty"`  // looks in a row that did not see the other half
-	State   string `json:"state,omitempty"` // in DRBD's words, for people
-	Gone    bool   `json:"gone,omitempty"`  // the node has let go of it
+	Blank   bool   `json:"blank,omitempty"`   // it has been made all zeros, and has DRBD's own data
+	Lost    int64  `json:"lost,omitempty"`    // looks in a row that did not see the other half
+	State   string `json:"state,omitempty"`   // in DRBD's words, for people
+	Failed  bool   `json:"failed,omitempty"`  // what uses the volume there got errors, and has to go before it can be used again
+	Gone    bool   `json:"gone,omitempty"`    // the node has let go of it
 }
 
 // ID is the mirror's volume id.

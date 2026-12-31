@@ -88,6 +88,7 @@ spec:
                       blank: { type: boolean }
                       lost: { type: integer, format: int64 }
                       state: { type: string }
+                      failed: { type: boolean }
                       gone: { type: boolean }
 ---
 apiVersion: v1

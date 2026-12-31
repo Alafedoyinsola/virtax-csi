@@ -81,8 +81,9 @@ func (t *Takeover) Look(ctx context.Context) error {
 			continue
 		}
 		old[other.Node] = true
-		// While the two see each other the old one still works, through the half that has everything.
-		if m.Status.Primary == other.Node && m.Status.Halves[m.Status.Alone].Lost > 0 {
+		// While the two see each other the old one still works, through the half that has everything. Unless it had to
+		// give up before: then its file system is of no use any more.
+		if m.Status.Primary == other.Node && (m.Status.Halves[m.Status.Alone].Lost > 0 || m.Status.Halves[other.Node].Failed) {
 			if moving[other.Node] == nil {
 				moving[other.Node] = map[string]*Mirror{}
 			}
