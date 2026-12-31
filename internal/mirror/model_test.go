@@ -520,6 +520,8 @@ func (w *model) control() {
 		w.note("the pod leaves %s", w.pod.name)
 		w.unpublish()
 		w.pod = peer
+	} else if m.Status.Primary == peer.name && w.open != peer {
+		w.unpublish() // Kubernetes detaches a volume from a node where no pod uses it
 	}
 	w.publish()
 }
