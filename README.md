@@ -45,19 +45,23 @@ If the node's kernel crashes instead, virtax boots the machine again, and the da
 ### With two virtax servers
 
 [`e2e/servers.sh`](e2e/servers.sh) has the database's node on one virtax worker, and the other two nodes on another.
-[Both parts passed](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51964603814):
+[Both parts passed](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51964603814), and with v0.2.0
+[three times each](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52930544839):
 
 | What happens | What the driver does |
 |-|-|
-| The database's machine is killed | The database answers again on the other server after 10.9 s, with its volume and every confirmed row. The killed node joins again when it is started |
+| The database's machine is killed | The database answers again on the other server after 10.9 to 19.8 s, with its volume and every confirmed row. The killed node joins again when it is started |
 | The server is cut off from all but its disks, for 111 s | Nothing. virtax calls the server dead and Kubernetes calls the node not ready, but the database still writes there, unseen: 183 rows. Then it carries on, the same pod, never restarted |
-| The server is frozen, and somebody stops the machine | Nothing, while virtax says "running, wanted stopped". When the server wakes, the machine does stop, and the database is back on the other server 14 s later, with every confirmed row |
+| The server is frozen, and somebody stops the machine | Nothing, while virtax says "running, wanted stopped". When the server wakes, the machine does stop, and the database is back on the other server, with every confirmed row: with v0.2.0, 12 to 20 s after the stop |
 
 The second row is why a silent server is left alone: a volume given to another node then would have had two writers.
 
 Both servers were on one GitHub runner, the second as a virtual machine, with a pool over NVMe/TCP that the runner
-served. So this shows what is done, not how fast separate servers are. The kill has passed twice on it (the other time
-after [17.5 s](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51961466677), in a run whose other part failed by mistakes of the test). Runs before those had a pool that refused some reads,
+served. So this shows what is done, not how fast separate servers are. The kill has passed in all 6 runs on it.
+[One run](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52928188951/attempts/2) of v0.2.0 failed in the last row: 75 s after waking, the database was still on the
+server that had been frozen, and took rows there. So the machine was running, and virtax had most likely not stopped it yet,
+but the test did not look. No row was missing. The test now waits for the stop, and this has not happened again.
+Runs before those had a pool that refused some reads,
 which was the test's fault, and are not counted.
 
 ## Volumes on two servers (experimental)
@@ -80,23 +84,25 @@ somebody on a third machine who inserts one row after the other:
 
 | What happens | Runs | What the database does |
 |-|-|-|
-| Its server loses its power | 7 of 7 | It answers again on the other server, after 19.1 to 31.4 s |
-| Its server is cut off from everybody but its disks, and lives on | 13 of 13 | It answers again on the other server, after 17.5 to 29.9 s. From 7 s after the cut on, the old one confirmed nothing, also not to its own node |
-| That server comes back. When its half is up to date, the other node's machine is killed | 8 of 8, see below | The old half is up to date 46 to 87 s after the server is back. Then the database moves to it, after 14.5 to 30.9 s |
-| The server with the other half loses its power | 14 of 14 | It goes on, the same pod, never restarted. Nobody waited longer than 7.7 s |
-| The disk under it fails | 9 of 9 | It goes on through the other half, the same pod. Its own half is whole again after 33 to 63 s |
+| Its server loses its power | 10 of 10 | It answers again on the other server, after 19.1 to 31.4 s |
+| Its server is cut off from everybody but its disks, and lives on | 19 of 19 | It answers again on the other server, after 17.5 to 29.9 s. From 7 s after the cut on, the old one confirmed nothing, also not to its own node |
+| That server comes back. When its half is up to date, the other node's machine is killed | 14 of 14, see below | The old half is up to date 46 to 89 s after the server is back. Then the database moves to it, after 14.5 to 30.9 s |
+| The server with the other half loses its power | 15 of 15 | It goes on, the same pod, never restarted. Nobody waited longer than 7.7 s |
+| The disk under it fails | 10 of 10 | It goes on through the other half, the same pod. Its own half is whole again after 33 to 63 s |
 
-**No row that the database had confirmed was missing**, in any of the 74 comparisons, the largest with 8,061 rows. And
-wherever both halves were there again, DRBD compared all of their blocks, 25 times, and found no difference.
+**No row that the database had confirmed was missing**, in any of the 106 comparisons, the largest with 8,061 rows. And
+wherever both halves were there again, DRBD compared all of their blocks, 38 times, and found no difference.
 
 These are all the runs ([1](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52914773339),
 [2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52917286206),
 [3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52918855432),
 [4](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52921329038),
-[5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52923717040)) that came as far as breaking something, the red ones
+[5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52923717040),
+[6](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52928173566),
+[7](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52930534353)) that came as far as breaking something, the red ones
 too. They are red for four reasons. In the first 5 cuts the old half did not get up to date in time: once because the driver
 let go of held writes too early, and DRBD then refused to join the halves, and 4 times because it copied at 250 KB/s. Both are
-mended, and the 8 cuts since then went through to the end. 5 runs went well, but the test did not accept a warning of DRBD's
+mended, and the 14 cuts since then went through to the end. 5 runs went well, but the test did not accept a warning of DRBD's
 that is explained below. And 2 ended before the test began: virtax did not let go of a disk, and an image could not be
 downloaded.
 
@@ -106,7 +112,7 @@ Both servers were on one GitHub runner, so this shows what is done, not how fast
 
 - **It is new.** Once, in 46 databases made on a mirrored volume during the [trial](spike/mirror.sh) that came before this,
   PostgreSQL found a damaged page right after the start, and the guest's kernel logged a failed write. It did not happen
-  again in 90 more databases and 192,963 writes that were read back, nor in the 34 databases of the runs above, and **I do
+  again in 90 more databases and 192,963 writes that were read back, nor in the 44 databases of the runs above, and **I do
   not know the cause**. That was with virtax 0.1.21; use 0.1.28.
 - The two nodes need DRBD 8.4, which virtax's own kernel does not have: run them as `--kind efi` machines, with Ubuntu
   24.04, `linux-modules-extra` and `drbd` in `/etc/modules-load.d`, as [`scripts/mirror-image.sh`](scripts/mirror-image.sh)
