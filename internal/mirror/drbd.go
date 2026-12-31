@@ -31,6 +31,7 @@ const (
 	consistent = "Consistent"
 	blank      = "Inconsistent"
 	diskless   = "Diskless"
+	failed     = "Failed" // it is being let go, which takes a moment
 	standAlone = "StandAlone"
 )
 

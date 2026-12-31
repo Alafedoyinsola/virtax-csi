@@ -164,7 +164,7 @@ func (a *Agent) Tend(ctx context.Context, m *Mirror) error {
 		return a.Kernel.Do(ctx, m, "connect")
 	case m.Status.Alone == a.Node && state.Whole():
 		return a.heal(ctx, m.Name)
-	case m.Status.Alone == "" && state.Linked() && state.Disk == upToDate && (state.PeerDisk == diskless || state.PeerDisk == "Failed"):
+	case m.Status.Alone == "" && state.Linked() && state.Disk == upToDate && (state.PeerDisk == diskless || state.PeerDisk == failed):
 		// The same, seen from the other side.
 		_, err := Change(ctx, a.Store, m.Name, func(m *Mirror) error { return m.Claim(a.Node) })
 		return err
@@ -213,6 +213,10 @@ func (a *Agent) yield(ctx context.Context, m *Mirror, state State) error {
 		return a.Kernel.Do(ctx, m, "attach") // its disk failed while it was in use: that is tried again, under way
 	case state.Linked():
 		return nil // it is brought up to date
+	case state.Role == primary && state.Disk == failed:
+		// If the writes were let go now, DRBD would still note on the disk that this half went on by itself, and then the
+		// two would refuse each other for good.
+		return nil
 	case state.Role == primary && (state.Held || state.Disk != diskless):
 		// Whoever still uses it hangs on writes that will never be confirmed. With the disk taken away they fail, and
 		// then the pod can be stopped and the volume unmounted. DRBD does not join again before it was down.
@@ -221,9 +225,7 @@ func (a *Agent) yield(ctx context.Context, m *Mirror, state State) error {
 			return err
 		}
 		if state.Disk != diskless {
-			if err := a.Kernel.Do(ctx, m, "detach", "--force"); err != nil {
-				return err
-			}
+			return a.Kernel.Do(ctx, m, "detach", "--force") // the rest at the next look, once it is gone
 		}
 		return a.Kernel.Do(ctx, m, "resume-io")
 	case state.Role != primary && state.Link == standAlone:

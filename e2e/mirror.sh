@@ -22,7 +22,7 @@ more() {
   echo "-- the mirrors"; kube get mirrors -o json | jq -c '.items[] | .spec, .status'
   kube -n virtax-csi logs -l app=virtax-csi-node -c driver --prefix --tail=60 | grep -v 'Feature gate'; kube get nodes -o json | jq -c '.items[] | [.metadata.name, .spec.taints, .status.volumesInUse]'
   local n; for n in 2 3; do
-    echo "-- node-$n"; limit=20 ask $n "cat /proc/drbd /sys/module/drbd/parameters/usermode_helper; ls -l /var/lib/kubelet/plugins/csi.virtax.dev; dmesg | grep -iE 'drbd|error' | tail -n 40; journalctl --no-pager -u k3s-agent -n 25 | cut -c1-250"
+    echo "-- node-$n"; limit=20 ask $n "cat /proc/drbd /sys/module/drbd/parameters/usermode_helper; ls -l /var/lib/kubelet/plugins/csi.virtax.dev; dmesg | grep -iE 'drbd|error' | tail -n 90; journalctl --no-pager -u k3s-agent -n 25 | cut -c1-250"
   done
 }
 
