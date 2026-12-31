@@ -31,7 +31,7 @@ jobs:
     name: ${{ matrix.part }}, ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.2.0", VIRTAX_VERSION: "0.1.28" }
+    env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.2.0", VIRTAX_VERSION: "0.1.29" }
     steps:
       - name: processor
         id: processor

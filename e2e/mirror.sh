@@ -92,6 +92,7 @@ is "Its two halves" "node-2 node-3" "$(status '[.spec.halves[].node] | sort | jo
 is "The disks of the driver" 2 "$(ours)"
 within 20 whole && pass "Both halves have everything" "$(status '.status.halves | to_entries | map("\(.key): \(.value.state)") | join("; ")')" || give_up "Both halves have everything" "they do not"
 kube get mirrors
+is "kubectl get mirrors shows both" "node-2 node-3" "$(kube get mirrors --no-headers | awk '{ print $(NF - 2); print $(NF - 1) }' | sort | xargs)"
 rate() { local a b; a=$(written); sleep 10; b=$(written); echo $(((b - a) / 10)); }
 note "Rows confirmed in a second, each with a connection of its own" "$(rate)"
 
@@ -114,7 +115,7 @@ tainted() { kube get node "node-$1" -o 'jsonpath={.spec.taints[*].key}' | grep -
 in_use_nowhere_else() { is "$1: who has everything" "$2" "$(alone)"; is "$1: the volume is in use on" "$2" "$(status .status.primary)"; }
 healed() { whole && ! tainted "$1"; }
 recent() { # DRBD copies again, after a hard stop, all that was written to lately: up to 1237 areas of 4 MiB
-  note "$1: areas of 4 MiB that were written to lately, of 257 (misses)" "$(ask 2 'p=/sys/module/drbd/parameters/proc_details; echo 1 > $p; grep -o "act_log: .*" /proc/drbd; echo 0 > $p')"
+  note "$1: areas of 4 MiB that were written to lately, of 257: see changed" "$(ask 2 'p=/sys/module/drbd/parameters/proc_details; echo 1 > $p; grep -o "act_log: .*" /proc/drbd; echo 0 > $p')"
 }
 marked() { note "What the driver says was marked for that reason" "$(kube -n virtax-csi logs -l app=virtax-csi-node -c driver --tail=-1 | grep -o 'Marked additional.*' | tr '\n' ';')"; }
 speed() { note "How fast it was copied" "$(ask "$1" "dmesg | grep -oE 'will sync [0-9]+ KB|Resync done .*' | tail -n 2 | tr '\n' ' '")"; }

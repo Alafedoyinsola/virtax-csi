@@ -49,7 +49,8 @@ spec:
       additionalPrinterColumns:
         - { name: In use on, type: string, jsonPath: .status.primary }
         - { name: Alone, type: string, jsonPath: .status.alone, description: the only node whose half has everything. Empty while both have it }
-        - { name: Halves, type: string, jsonPath: ".spec.halves[*].node" }
+        - { name: Half, type: string, jsonPath: ".spec.halves[0].node" } # a column shows one value only
+        - { name: Other half, type: string, jsonPath: ".spec.halves[1].node" }
         - { name: Age, type: date, jsonPath: .metadata.creationTimestamp }
       schema:
         openAPIV3Schema:
@@ -151,6 +152,7 @@ kind: Deployment
 metadata: { name: controller, namespace: virtax-csi }
 spec:
   replicas: 2 # on two nodes, for the one that dies may have one of them
+  strategy: { rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } } # with two nodes there is no room for a third
   selector: { matchLabels: { app: virtax-csi-controller } }
   template:
     metadata: { labels: { app: virtax-csi-controller } }

@@ -1,6 +1,6 @@
 # Sourced by the Kubernetes tests, with nodes and memory set, and in "on" the workers for some of them: k3s nodes that are virtax machines, and the driver on them.
 # A test that makes a node itself has a function for it, node_2 say, and then one for each of these: load, more.
-image=ghcr.io/alafedoyinsola/virtax-csi:v0.2.0
+image=${image:-ghcr.io/alafedoyinsola/virtax-csi:v0.2.0}
 snapshotter=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1
 declare -A node
 declare -p on >/dev/null 2>&1 || on=()
@@ -48,7 +48,7 @@ loading=(); for n in $(seq "$nodes"); do load "$n" >/dev/null & loading+=($!); d
 for crd in volumesnapshotclasses volumesnapshotcontents volumesnapshots; do fetch "$snapshotter/client/config/crd/snapshot.storage.k8s.io_$crd.yaml"; echo; echo ---; done | apply
 for part in rbac-snapshot-controller setup-snapshot-controller; do fetch "$snapshotter/deploy/kubernetes/snapshot-controller/$part.yaml"; echo; echo ---; done | sed 's/replicas: 2/replicas: 1/' | apply
 after=5s; [ -z "${ALONE:-}" ] || after=0s
-sed "s/--failover-after=5s/--failover-after=$after/" deploy/virtax-csi.yaml | apply
+sed "s/--failover-after=5s/--failover-after=$after/" "${manifest:-deploy/virtax-csi.yaml}" | apply
 apply <<Y
 { apiVersion: v1, kind: Secret, metadata: { name: virtax, namespace: virtax-csi }, stringData: { cluster: demo, token: $(cat .token) } }
 ---

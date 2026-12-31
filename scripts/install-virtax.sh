@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts a one-server virtax on this host, over SSH to itself. Only for a host you can throw away.
 set -euo pipefail
-version=${VIRTAX_VERSION:-0.1.21}
+version=${VIRTAX_VERSION:-0.1.29}
 files=https://storage.googleapis.com/virtax-releases
 installer=virtax-install-linux-x86_64
 
@@ -29,5 +29,8 @@ rm -f cluster.toml
 "./$installer" init --example single-node
 sed -i -e "s/ubuntu@192\.0\.2\.10/$USER@$address/" -e "s/192\.0\.2\.10/$address/g" \
   -e "s/^outside = .*/outside = \"$card\"/" cluster.toml
+# Without this it puts the newest virtax here, whatever its own version is.
+! grep -q '^\[release\]' cluster.toml || { echo "the example names a release now: look at it" >&2; exit 1; }
+printf '\n[release]\nurl = "%s"\nversion = "%s"\n' "$files" "$version" >> cluster.toml
 "./$installer" up cluster.toml
 curl -fsSL --retry 3 "$files/install-vx.sh" | VIRTAX_VERSION=$version sh
