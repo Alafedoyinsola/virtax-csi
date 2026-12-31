@@ -16,7 +16,7 @@ jobs:
   kubernetes:
     strategy:
       fail-fast: false
-      matrix: { part: [power, cutoff, second], try: [1, 2, 3, 4] }
+      matrix: { part: [power, cutoff, second], try: [1, 2, 3, 4, 5] }
     name: ${{ matrix.part }}, ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40

@@ -20,7 +20,7 @@ load() {
 }
 more() {
   echo "-- the mirrors"; kube get mirrors -o json | jq -c '.items[] | .spec, .status'
-  kube -n virtax-csi logs -l app=virtax-csi-node -c driver --prefix --tail=40; kube get nodes -o json | jq -c '.items[] | [.metadata.name, .spec.taints, .status.volumesInUse]'
+  kube -n virtax-csi logs -l app=virtax-csi-node -c driver --prefix --tail=60 | grep -v 'Feature gate'; kube get nodes -o json | jq -c '.items[] | [.metadata.name, .spec.taints, .status.volumesInUse]'
   local n; for n in 2 3; do
     echo "-- node-$n"; limit=20 ask $n "cat /proc/drbd /sys/module/drbd/parameters/usermode_helper; ls -l /var/lib/kubelet/plugins/csi.virtax.dev; dmesg | grep -iE 'drbd|error' | tail -n 40; journalctl --no-pager -u k3s-agent -n 25 | cut -c1-250"
   done
@@ -83,8 +83,8 @@ grep -q virtax-mirrored $database || give_up "The database asks for a mirrored v
 
 server() { vx machine get "${node[$1]}" | awk '/Worker:/ { print $2; exit }'; }
 is "The nodes' servers" "worker-0 worker-0 worker-1" "$(server 1) $(server 2) $(server 3)"
-status() { kube get mirrors -o json | jq -r ".items[0].$1"; }
-alone() { status 'status.alone // "nobody"'; }
+status() { kube get mirrors -o json | jq -r ".items[0] | $1"; }
+alone() { status '.status.alone // "nobody"'; }
 whole() { [ "$(alone)" = nobody ] && [ "$(status '[.status.halves[].state | select(startswith("Connected") and endswith("UpToDate/UpToDate"))] | length')" = 2 ]; }
 is "Its two halves" "node-2 node-3" "$(status '[.spec.halves[].node] | sort | join(" ")')"
 is "The disks of the driver" 2 "$(ours)"
