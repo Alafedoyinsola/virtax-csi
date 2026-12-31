@@ -163,7 +163,7 @@ spec:
             - { topologyKey: kubernetes.io/hostname, labelSelector: { matchLabels: { app: virtax-csi-controller } } }
       containers:
         - name: driver
-          image: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
+          image: ghcr.io/alafedoyinsola/virtax-csi:v0.2.0
           args: [controller, --cluster=$(CLUSTER), --failover-after=5s, --mirror-after=5s, --v=2]
           env:
             # So that a connection that died with the network is noticed, and not used on.
@@ -207,7 +207,7 @@ spec:
       tolerations: [{ operator: Exists }]
       containers:
         - name: driver
-          image: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
+          image: ghcr.io/alafedoyinsola/virtax-csi:v0.2.0
           args: [node, --mirror-address=$(HOST_IP), --v=2]
           env:
             - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }

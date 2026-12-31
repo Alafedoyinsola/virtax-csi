@@ -96,8 +96,9 @@ These are all the runs ([1](https://github.com/Alafedoyinsola/virtax-csi/actions
 [5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52923717040)) that came as far as breaking something, the red ones
 too. They are red for four reasons. In the first 5 cuts the old half did not get up to date in time: once because the driver
 let go of held writes too early, and DRBD then refused to join the halves, and 4 times because it copied at 250 KB/s. Both are
-mended, and the 8 cuts since then went through to the end. 5 runs went well, but the test
-did not accept a warning of DRBD's that is explained below. And 2 ended before the test began: virtax did not let go of a disk, and an image could not be downloaded.
+mended, and the 8 cuts since then went through to the end. 5 runs went well, but the test did not accept a warning of DRBD's
+that is explained below. And 2 ended before the test began: virtax did not let go of a disk, and an image could not be
+downloaded.
 
 Both servers were on one GitHub runner, so this shows what is done, not how fast separate servers are.
 
@@ -120,8 +121,6 @@ Both servers were on one GitHub runner, so this shows what is done, not how fast
 - It cannot be grown, copied or snapshotted yet.
 - After a failure, one half is all there is until the other one is up to date. DRBD copies what was missed, and also every
   area of 4 MiB that was written to lately, at most 1,237 of them, or about 5 GB. It copied 14 to 35 MB/s here.
-- The published image, `v0.1.0`, does not have this yet, and `deploy/virtax-csi.yaml` on this branch does not work with it.
-  Build your own: `docker build -t IMAGE .`
 - The nodes talk to each other on the ports from 7801 up, without a password or encryption. Keep others away from them.
 - If Kubernetes cannot be reached either when the two nodes part, writes are held until it can be.
 - One gap is known: if virtax refuses a write to one half, this is noted within a second. Should the good half's server die
@@ -158,7 +157,7 @@ half and does the one next thing it needs, [`fence.go`](internal/mirror/fence.go
 
 ## Install
 
-You need a virtax cluster (0.1.21 is what this is tested with), and Kubernetes on its machines.
+You need a virtax cluster (0.1.21 is what this is tested with, and 0.1.28 for mirrored volumes), and Kubernetes on its machines.
 
 1. **Label the nodes' machines** with `csi.virtax.dev/cluster=NAME`. A Kubernetes node has to have its machine's name,
    and the name has to be used once.
@@ -169,7 +168,7 @@ You need a virtax cluster (0.1.21 is what this is tested with), and Kubernetes o
    [[cluster.host_services]]
    name = "virtax-csi"
    at = "10.64.255.210"
-   image = "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0"
+   image = "ghcr.io/alafedoyinsola/virtax-csi:v0.2.0"
    args = ["broker"]
    config = { clusters = { "NAME" = "TOKEN" } }
    variables = { VIRTAX_API = "ADDRESS", VIRTAX_API_KEY = { store = "STORE", name = "API_KEY" }, TOKEN = { store = "STORE", name = "TOKEN" } }
@@ -184,7 +183,7 @@ You need a virtax cluster (0.1.21 is what this is tested with), and Kubernetes o
    kubectl -n virtax-csi create secret generic virtax --from-literal=cluster=NAME --from-literal=token=TOKEN
    ```
 
-Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-csi:v0.1.0`, for x86-64.
+Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-csi:v0.2.0`, for x86-64.
 
 ## Tests
 
@@ -196,7 +195,7 @@ Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-
 | [`failover`](e2e/failover.sh) | real virtax, 3 k3s nodes | The above |
 | [`two servers`](e2e/servers.sh) | real virtax on 2 servers, 3 k3s nodes | The above, with two servers |
 
-| [`mirrored volumes`](e2e/mirror.sh) | real virtax on 2 servers, 3 k3s nodes, two of them with DRBD | The above, on [each change](.github/workflows/mirrored.yml) to the branch `mirrored-volumes` |
+| [`mirrored volumes`](e2e/mirror.sh) | real virtax on 2 servers, 3 k3s nodes, two of them with DRBD | The above. [Started by hand](.github/workflows/mirrored.yml), or by a change to the branch `mirrored-volumes` |
 | [the fault model](internal/mirror/model_test.go) | simulated DRBD and Kubernetes | 4,000 random sequences of crashes, cuts, lost answers and failing disks, with the real agent and takeover. No confirmed write may be missing, and every volume has to recover |
 
 Those on a real virtax install it on a GitHub runner: fork this and run the

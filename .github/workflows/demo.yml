@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      IMAGE: ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
+      IMAGE: ghcr.io/alafedoyinsola/virtax-csi:v0.2.0
       AGG: https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl
       AGG_SHA256: ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390
     steps:

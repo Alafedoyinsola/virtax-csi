@@ -1,6 +1,6 @@
 # Sourced by the Kubernetes tests, with nodes and memory set, and in "on" the workers for some of them: k3s nodes that are virtax machines, and the driver on them.
 # A test that makes a node itself has a function for it, node_2 say, and then one for each of these: load, more.
-image=ghcr.io/alafedoyinsola/virtax-csi:v0.1.0
+image=ghcr.io/alafedoyinsola/virtax-csi:v0.2.0
 snapshotter=https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1
 declare -A node
 declare -p on >/dev/null 2>&1 || on=()
