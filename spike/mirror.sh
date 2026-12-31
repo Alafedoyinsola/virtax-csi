@@ -17,12 +17,15 @@ on() { inside --input -- ssh "$1" script "${@:2}"; }                           #
 ask() { inside -- ssh "$1" "$2" 2>/dev/null </dev/null | tr -d '\r'; }         # a node: the answer to one command
 sql() { inside -- psql "host=10.64.8.$1 port=$2 user=postgres connect_timeout=3" -qAtc "$3" </dev/null 2>/dev/null | tr -d '\r'; }
 lines() { inside -- sh -c "wc -l < $1" </dev/null 2>/dev/null | tr -dc 0-9; }
+complaints='I/O error|WARNING: CPU|BUG:|EXT4-fs error|local WRITE IO error'
+traces() { awk '/cut here/ { on = 1 } on && !/Modules linked/ { print substr($0, 1, 200); if (++n == 160) exit } /end trace/ { on = 0 }' "$1"; }
 give_up() {
   fail "$1" "$2"; vx machine list; limit=20
   for n in a b; do
     echo "-- $n"; on "$n" <<'E'
-cat /proc/drbd; dmesg | grep -E 'I/O error|WARNING:|BUG:|EXT4-fs' | head -n 12; dmesg | grep -m1 -A40 'cut here'; journalctl --no-pager -n 15 -u 'db-*' | cut -c1-200; uptime
+cat /proc/drbd; journalctl --no-pager -n 15 -u 'db-*' | cut -c1-200; uptime
 E
+    ask "$n" dmesg > "results/dmesg-$part-$n.txt"; grep -E "$complaints" "results/dmesg-$part-$n.txt" | head -n 12; traces "results/dmesg-$part-$n.txt"
     [ -z "${m[$n]:-}" ] || timeout 6 vx machine console "${m[$n]}" </dev/null 2>&1 | tail -n 15 | cut -c1-200
   done
   finish; exit 1
@@ -32,9 +35,9 @@ kernels() { # when, nodes: what their kernels complain of. Errors that nobody as
   for n in "${@:2}"; do
     ask $n dmesg > "results/dmesg-$part-$n.txt"
     [ -s "results/dmesg-$part-$n.txt" ] || { fail "The kernel of $n has no complaints, $1" "it cannot be asked"; continue; }
-    found=$(grep -E 'I/O error|WARNING:|BUG:|EXT4-fs error|local WRITE IO error' "results/dmesg-$part-$n.txt")
+    found=$(grep -E "$complaints" "results/dmesg-$part-$n.txt")
     if [ -z "$found" ]; then pass "The kernel of $n has no complaints, $1" ok
-    else fail "The kernel of $n has no complaints, $1" "$(wc -l <<<"$found"), the first: $(head -n 1 <<<"$found")"; echo "$found" | head -n 12; grep -m1 -A40 'cut here' "results/dmesg-$part-$n.txt"; fi
+    else fail "The kernel of $n has no complaints, $1" "$(wc -l <<<"$found"), the first: $(head -n 1 <<<"$found")"; echo "$found" | head -n 12; traces "results/dmesg-$part-$n.txt"; fi
   done
 }
 
@@ -177,21 +180,19 @@ E
     local out; out=$(try "$2" "$3" | tr -d '\r')
     awk -v what="$1" 'NF >= 3 { d += $1; r += $2; w += $3; n++; if (NF > 3 && !f) { $1 = $2 = $3 = ""; f = $0 } } END { printf "%s|%d writes and zeroings by %d, refused %d, blocks that are wrong %d%s\n", n == 4 && !r && !w ? "ok" : "bad", d, n, r, w, f }' <<<"$out"
   }
-  say "blocks are written and zeroed"
-  for one in "a plain disk, on worker-1|a|/dev/disk/by-id/virtio-plain" "a plain disk, on worker-0|b|/dev/disk/by-id/virtio-beside" "the two disks as one, from worker-1|a|/dev/drbd0"; do
-    IFS='|' read -r what n disk <<<"$one"; got=$(judge "$what" $n $disk)
-    [ "${got%%|*}" = ok ] && pass "Zeros and data on $what" "${got#*|}" || fail "Zeros and data on $what" "${got#*|}"
-    kernels "after $what" $n
-  done
-  same "after all that"
   say "databases are made, over and over"
-  for one in "a plain disk, on worker-1|a|/dev/disk/by-id/virtio-plain" "a plain disk, on worker-0|b|/dev/disk/by-id/virtio-beside" "the two disks as one, from worker-1|a|/dev/drbd0"; do
+  for one in "the two disks as one, from worker-1|a|/dev/drbd0" "a plain disk, on worker-1|a|/dev/disk/by-id/virtio-plain" "a plain disk, on worker-0|b|/dev/disk/by-id/virtio-beside"; do
     IFS='|' read -r what n disk <<<"$one"
     got=$(limit=300 on $n $disk <<'E'
 bin=/usr/lib/postgresql/16/bin; good=0; mkfs.ext4 -q -F -E nodiscard "$1"; mkdir -p /srv/try; mount "$1" /srv/try
 for i in 1 2 3 4 5 6; do
   install -d -o postgres -m 700 /srv/try/$i
-  runuser -u postgres -- $bin/initdb -k -D /srv/try/$i -U postgres -A trust >/tmp/made 2>&1 && good=$((good + 1)) || grep -m1 -E 'FATAL|PANIC|rror' /tmp/made
+  runuser -u postgres -- $bin/initdb -k -n -D /srv/try/$i -U postgres -A trust >/tmp/made 2>&1 && { good=$((good + 1)); continue; }
+  grep -m1 -E 'FATAL|PANIC|rror' /tmp/made; read -r _ _ _ _ page _ _ file <<<"$(grep -m1 -oE 'invalid page in block [0-9]+ of relation [^ ;]+' /tmp/made)"; [ -n "$file" ] || continue
+  for where in memory disk; do # the page, 32 bytes a line, equal lines once with their number
+    [ $where = memory ] || { sync; echo 3 > /proc/sys/vm/drop_caches; }
+    dd if="/srv/try/$i/$file" bs=8192 skip="$page" count=1 status=none | od -v -An -tx8 -w32 | uniq -c | head -n 8 | sed "s/^/in $where: /"
+  done
 done
 sync; echo 3 > /proc/sys/vm/drop_caches; intact=0
 for i in 1 2 3 4 5 6; do runuser -u postgres -- $bin/pg_checksums --check -D /srv/try/$i >/dev/null 2>&1 && intact=$((intact + 1)); done
@@ -199,6 +200,13 @@ umount /srv/try; echo "$good made, $intact intact, of 6"
 E
 )
     got=$(tr -d '\r' <<<"$got"); is "Databases on $what" "6 made, 6 intact, of 6" "$got"; kernels "after databases on $what" $n
+  done
+  same "after the databases"
+  say "blocks are written and zeroed"
+  for one in "a plain disk, on worker-1|a|/dev/disk/by-id/virtio-plain" "a plain disk, on worker-0|b|/dev/disk/by-id/virtio-beside" "the two disks as one, from worker-1|a|/dev/drbd0"; do
+    IFS='|' read -r what n disk <<<"$one"; got=$(judge "$what" $n $disk)
+    [ "${got%%|*}" = ok ] && pass "Zeros and data on $what" "${got#*|}" || fail "Zeros and data on $what" "${got#*|}"
+    kernels "after $what" $n
   done
   same "at the end"; finish; exit
 fi

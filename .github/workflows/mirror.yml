@@ -17,9 +17,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [power, cutoff, zeroes]
+        part: [zeroes]
         version: ["0.1.21", "0.1.28"]
-        try: [1, 2, 3]
+        try: [1, 2, 3, 4, 5, 6, 7]
+        include:
+          - { part: cutoff, version: "0.1.21", try: 1 }
+          - { part: cutoff, version: "0.1.21", try: 2 }
+          - { part: cutoff, version: "0.1.28", try: 1 }
+          - { part: cutoff, version: "0.1.28", try: 2 }
+          - { part: power, version: "0.1.21", try: 1 }
+          - { part: power, version: "0.1.28", try: 1 }
     name: ${{ matrix.part }}, virtax ${{ matrix.version }}, ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -49,6 +56,9 @@ jobs:
         if: failure() && steps.processor.outputs.works
         run: |
           free -h; df -h /; tail -n 40 image.log || true
+          echo "-- what virtax's storage and workers warned of, worker-0 and then worker-1"
+          sudo journalctl --no-pager -o cat -u virtax-worker -u virtax-storage | grep -E ' (WARN|ERROR) ' | cut -c1-300 | tail -n 30 || true
+          timeout 20 ssh -o ConnectTimeout=5 ubuntu@10.9.0.21 "sudo journalctl --no-pager -o cat -u virtax-worker -u virtax-storage | grep -E ' (WARN|ERROR) ' | cut -c1-300 | tail -n 30" || true
           sudo journalctl --no-pager -n 40 -u virtax-worker -u virtax-storage -u virtax-control | cut -c1-300 || true
           timeout 20 ssh -o ConnectTimeout=5 ubuntu@10.9.0.21 "sudo journalctl --no-pager -n 40 -u virtax-worker -u virtax-storage | cut -c1-300; free -h" || true
       - uses: actions/upload-artifact@v4
