@@ -18,9 +18,10 @@ loop=$(sudo losetup --find --show --partscan "$raw"); sudo udevadm settle
 sudo growpart "$loop" 1; sudo udevadm settle
 sudo e2fsck -pf "${loop}p1" || [ $? = 1 ]; sudo resize2fs "${loop}p1" 2>&1 | tail -1
 mkdir -p "$root"; sudo mount "${loop}p1" "$root"; sudo mount "${loop}p16" "$root/boot"
-# Private: what others mount under /sys meanwhile (virtax's pool does) would appear here as well, and hold it.
+# Private, so that what is mounted and unmounted in here stays in here.
 for d in dev proc sys; do sudo mount --bind --make-private /$d "$root/$d"; done
-out() { sudo umount "$root/dev" "$root/proc" "$root/sys" "$root/boot" "$root" && sudo losetup -d "$loop"; }
+# With all that is mounted below: something that runs in there mounts efivarfs under its /sys, and that would hold it.
+out() { local try; for try in 1 2 3 4 5; do sudo umount -R "$root" && sudo losetup -d "$loop" && return; sleep 1; done; return 1; }
 trap 'grep " $root" /proc/self/mounts; out' EXIT
 
 step "what goes in"
