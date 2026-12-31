@@ -5,6 +5,7 @@
 # to one of them only. (In the driver, Kubernetes would be asked instead.)
 # usage: mirror.sh power  DIRECTORY   the database's server loses its power, and the database goes on from the other disk
 #        mirror.sh cutoff DIRECTORY   it is cut off from everybody but writes on, and may confirm nothing by itself
+#        mirror.sh zeroes DIRECTORY   nothing is broken: do zeros and data stay what they are, on a plain disk and on two?
 #        DIRECTORY is where scripts/mirror-image.sh has put the image and its key
 set -Euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -20,11 +21,21 @@ give_up() {
   fail "$1" "$2"; vx machine list; limit=20
   for n in a b; do
     echo "-- $n"; on "$n" <<'E'
-cat /proc/drbd; dmesg | grep -iE 'drbd|I/O error|ext4' | tail -n 30; journalctl --no-pager -n 15 -u 'db-*' | cut -c1-200; uptime
+cat /proc/drbd; dmesg | grep -E 'I/O error|WARNING:|BUG:|EXT4-fs' | head -n 12; dmesg | grep -m1 -A40 'cut here'; journalctl --no-pager -n 15 -u 'db-*' | cut -c1-200; uptime
 E
     [ -z "${m[$n]:-}" ] || timeout 6 vx machine console "${m[$n]}" </dev/null 2>&1 | tail -n 15 | cut -c1-200
   done
   finish; exit 1
+}
+kernels() { # when, nodes: what their kernels complain of. Errors that nobody asks for would make the rest worthless.
+  local n found
+  for n in "${@:2}"; do
+    ask $n dmesg > "results/dmesg-$part-$n.txt"
+    [ -s "results/dmesg-$part-$n.txt" ] || { fail "The kernel of $n has no complaints, $1" "it cannot be asked"; continue; }
+    found=$(grep -E 'I/O error|WARNING:|BUG:|EXT4-fs error|local WRITE IO error' "results/dmesg-$part-$n.txt")
+    if [ -z "$found" ]; then pass "The kernel of $n has no complaints, $1" ok
+    else fail "The kernel of $n has no complaints, $1" "$(wc -l <<<"$found"), the first: $(head -n 1 <<<"$found")"; echo "$found" | head -n 12; grep -m1 -A40 'cut here' "results/dmesg-$part-$n.txt"; fi
+  done
 }
 
 say "the machines"
@@ -55,7 +66,8 @@ start() { # node, server, last part of its address, more blocks
   timeout 180 vx machine create "$boot" --kind efi --name "$1" --on "$2" --cpus 2 --memory 1536M --block "mirror=$data" "${@:4}" --net "eth0=$net:10.64.8.$3" --wait --json | id
 }
 plain=$(vx disk create 1G --name plain --json | id); vx disk wait "$plain" >/dev/null
-t=$(now); m[a]=$(start a worker-1 11 --block "plain=$plain"); m[b]=$(start b worker-0 12)
+t=$(now); m[a]=$(start a worker-1 11 --block "plain=$plain")
+plain_b=$(vx disk create 1G --name plain-b --json | id); vx disk wait "$plain_b" >/dev/null; m[b]=$(start b worker-0 12 --block "beside=$plain_b")
 [ -n "${m[a]}" ] && [ -n "${m[b]}" ] || give_up "Machines with a system of their own start" "a: '${m[a]}', b: '${m[b]}'"
 inside --input -- sh -c 'mkdir -p /root/.ssh; cat > /root/.ssh/key; chmod 600 /root/.ssh/key' < "$dir/key"
 inside --input -- sh -c 'cat > /root/.ssh/config' <<'E'
@@ -128,6 +140,69 @@ whole() { [ "$(ask "${1:-a}" 'drbdadm dstate db')" = UpToDate/UpToDate ]; }
 within 30 whole || give_up "The two disks are one" "$(ask a 'drbdadm dstate db')"
 pass "The two disks are one" "$(ask a 'drbdadm role db; drbdadm dstate db' | tr '\n' ' ')"
 
+if [ "$part" = zeroes ]; then
+  kernels "to begin with" a b
+  ask a 'drbdadm primary db'
+  try() { # node, disk: for 20 s four at a time write blocks and zero them, and look whether each is what it should be
+    limit=120 on "$1" "$2" <<'E'
+cat > /tmp/zeroes.py <<'Y'
+import fcntl, mmap, os, random, struct, sys, time
+disk, me = sys.argv[1], int(sys.argv[2]); K = 4096; BLOCKS = 16384; base = me * BLOCKS * K; ZEROOUT = 0x127f
+random.seed(me); fd = os.open(disk, os.O_RDWR | os.O_DIRECT); room = memoryview(mmap.mmap(-1, 64 * K))
+is_ = bytearray(BLOCKS); refused = wrong = done = 0; first = ""
+def zero(at, n): fcntl.ioctl(fd, ZEROOUT, struct.pack("QQ", base + at * K, n * K))
+def look(at, n):
+    global wrong, first
+    os.preadv(fd, [room[:n * K]], base + at * K)
+    for i in range(n):
+        if room[i * K:(i + 1) * K] != bytes([is_[at + i]]) * K:
+            wrong += 1; first = first or f"block {at + i} of {me} should be {is_[at + i]} and starts with {bytes(room[i * K:i * K + 8]).hex()}"
+for at in range(0, BLOCKS, 64): zero(at, 64)
+end = time.time() + 20
+while time.time() < end:
+    n = random.randint(1, 64); at = random.randrange(BLOCKS - n); done += 1
+    try:
+        if random.random() < 0.5: what = 0; zero(at, n)
+        else: what = random.randint(1, 255); room[:n * K] = bytes([what]) * (n * K); os.pwritev(fd, [room[:n * K]], base + at * K)
+        is_[at:at + n] = bytes([what]) * n
+    except OSError as e: refused += 1; first = first or f"{e}"; look_at = None; is_[at:at + n] = bytes(n); os.pwritev(fd, [memoryview(mmap.mmap(-1, n * K))], base + at * K)
+    if done % 4 == 0: look(at, n)
+for at in range(0, BLOCKS, 64): look(at, 64)
+print(done, refused, wrong, first)
+Y
+for w in 0 1 2 3; do python3 /tmp/zeroes.py "$1" $w & done; wait
+E
+  }
+  judge() { # what, node, disk
+    local out; out=$(try "$2" "$3" | tr -d '\r')
+    awk -v what="$1" 'NF >= 3 { d += $1; r += $2; w += $3; n++; if (NF > 3 && !f) { $1 = $2 = $3 = ""; f = $0 } } END { printf "%s|%d writes and zeroings by %d, refused %d, blocks that are wrong %d%s\n", n == 4 && !r && !w ? "ok" : "bad", d, n, r, w, f }' <<<"$out"
+  }
+  say "blocks are written and zeroed"
+  for one in "a plain disk, on worker-1|a|/dev/disk/by-id/virtio-plain" "a plain disk, on worker-0|b|/dev/disk/by-id/virtio-beside" "the two disks as one, from worker-1|a|/dev/drbd0"; do
+    IFS='|' read -r what n disk <<<"$one"; got=$(judge "$what" $n $disk)
+    [ "${got%%|*}" = ok ] && pass "Zeros and data on $what" "${got#*|}" || fail "Zeros and data on $what" "${got#*|}"
+    kernels "after $what" $n
+  done
+  same "after all that"
+  say "databases are made, over and over"
+  for one in "a plain disk, on worker-1|a|/dev/disk/by-id/virtio-plain" "a plain disk, on worker-0|b|/dev/disk/by-id/virtio-beside" "the two disks as one, from worker-1|a|/dev/drbd0"; do
+    IFS='|' read -r what n disk <<<"$one"
+    got=$(limit=300 on $n $disk <<'E'
+bin=/usr/lib/postgresql/16/bin; good=0; mkfs.ext4 -q -F -E nodiscard "$1"; mkdir -p /srv/try; mount "$1" /srv/try
+for i in 1 2 3 4 5 6; do
+  install -d -o postgres -m 700 /srv/try/$i
+  runuser -u postgres -- $bin/initdb -k -D /srv/try/$i -U postgres -A trust >/tmp/made 2>&1 && good=$((good + 1)) || grep -m1 -E 'FATAL|PANIC|rror' /tmp/made
+done
+sync; echo 3 > /proc/sys/vm/drop_caches; intact=0
+for i in 1 2 3 4 5 6; do runuser -u postgres -- $bin/pg_checksums --check -D /srv/try/$i >/dev/null 2>&1 && intact=$((intact + 1)); done
+umount /srv/try; echo "$good made, $intact intact, of 6"
+E
+)
+    got=$(tr -d '\r' <<<"$got"); is "Databases on $what" "6 made, 6 intact, of 6" "$got"; kernels "after databases on $what" $n
+  done
+  same "at the end"; finish; exit
+fi
+
 say "a database on it, and another on a plain disk"
 limit=150 on a <<'E' || give_up "The databases start" "they do not"
 set -e
@@ -162,7 +237,7 @@ limit=900 inside -- sh /write 10.64.8.11 5432 mirror >/dev/null 2>&1 </dev/null 
 [ "$part" != power ] || limit=900 inside -- sh /write 10.64.8.11 5433 plain >/dev/null 2>&1 </dev/null &
 # The same from inside a, where nobody has to reach it, with the time of each. And a clock that shows whether a is alive.
 [ "$part" != cutoff ] || on a <<'E'
-systemd-run -q --unit=own bash -c "seq 1 5000000 | sed 's/.*/insert into own values (&) returning n;/' | stdbuf -oL psql -h 127.0.0.1 -U postgres -qAt -v ON_ERROR_STOP=1 | while read -r n; do echo \$n \$(date +%s); done > /root/own"
+systemd-run -q --unit=own bash -c "seq 1 5000000 | sed 's/.*/insert into own values (&) returning n;/' | stdbuf -oL psql -h 127.0.0.1 -U postgres -qAt -v ON_ERROR_STOP=1 | while read -r n; do echo \$n \$EPOCHSECONDS; done > /root/own" # its own clock: to start date for each row is too slow here, and lags
 systemd-run -q --unit=alive bash -c 'while :; do date +%s; sleep 1; done > /root/alive'
 E
 count() { sql "$1" "$2" 'select count(*) from kept'; }
@@ -172,6 +247,7 @@ was=$(count 11 5432) && was_plain=$(count 11 5433); t=$(now); sleep 15; rows=$(c
 note "Rows confirmed in a second, one after the other" "mirrored: $(((rows - was) * 1000 / took))$([ "$part" != power ] || echo ", on a plain disk beside it: $(((rows_plain - was_plain) * 1000 / took))")"
 whole || give_up "The two disks are one while it writes" "$(ask a 'drbdadm cstate db; drbdadm dstate db')"
 is "Nobody has had to go on alone so far" nobody "$(granted)"
+kernels "before anything is broken" a b
 
 takes_over() { # b goes on with its own disk, as soon as it has noticed and is allowed to
   limit=90 on b <<'E'
@@ -204,6 +280,7 @@ if [ "$part" = power ]; then
   pass "The database takes writes again, on the other server" "after $((($(now) - t) / 1000)) s"
   is "Who was allowed to" b "$(granted)"
   sleep 3; kept "Every confirmed row is there" /confirmed-mirror 12 5432 kept
+  kernels "at the end" b
   say "the plain disk, which only the dead server had"
   note "Its rows that were confirmed" "$(lines /confirmed-plain)"
   if out=$(timeout 20 vx machine plug "${m[b]}" block plain "$plain" 2>&1); then note "virtax gives it to b" "yes"; else note "virtax gives it to b" "no: $out"; fi
@@ -234,6 +311,7 @@ alive=$(ask a "awk '\$1 > $cut + 5 && \$1 < $cut + $lasted' /root/alive | wc -l"
 is "The database on a still tries to write" active "$(ask a 'systemctl is-active own')"
 is "Rows that a confirmed by itself, later than 5 s after the cut" 0 "$(ask a "awk '\$2 > $cut + 5' /root/own | wc -l")"
 inside -- sh -c 'ssh a cat /root/own > /own' </dev/null
+note "The last row that a confirmed" "$(ask a "tail -n 1 /root/own" | awk -v cut="$cut" '{ print $2 - cut " s after its clock was read, just before the cut" }')"
 kept "Every row that a confirmed is on b" /own 12 5432 own
 kept "Every row that somebody else got confirmed is on b" /confirmed-mirror 12 5432 kept
 note "What a says of itself" "$(ask a 'drbdadm cstate db; drbdadm role db; drbdadm dstate db' | tr '\n' ' ')"
@@ -246,4 +324,5 @@ ask a 'modprobe drbd; drbdadm up db' >/dev/null
 note "What b says of a, until it is told to call again" "$(ask b 'drbdadm cstate db')"
 ask b 'drbdadm connect db' >/dev/null
 if within 60 whole b; then pass "a has caught up with b" "$(ask b 'drbdadm role db; drbdadm dstate db' | tr '\n' ' ')on $(vx machine get "${m[a]}" | awk '/Worker:/ { print $2; exit }')"; same "after a has caught up"; else fail "a has caught up with b" "$(ask b 'drbdadm cstate db; drbdadm dstate db' | tr '\n' ' ')"; fi
+kernels "at the end" a b
 finish
