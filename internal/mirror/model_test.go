@@ -78,7 +78,7 @@ func (w *model) note(format string, args ...any) { w.log = append(w.log, fmt.Spr
 // check is called when a side goes on, or confirms a write.
 func (w *model) check(s *side, why string) {
 	has := s
-	if s.disk == diskless {
+	if s.disk == diskless || s.disk == inconsistent {
 		has = w.other(s) // it works through that one
 	}
 	for _, one := range w.acked {
@@ -93,11 +93,11 @@ func (w *model) part() {
 	if w.link == "" {
 		return
 	}
-	syncing := w.link == "Sync"
+	syncing, source := w.link == "Sync", w.source
 	w.link, w.source = "", nil
 	for _, s := range w.sides {
 		// A half that is in the middle of being copied to is no danger, so nobody is asked about it.
-		if s.alive && s.up && s.role == primary && !syncing {
+		if s.alive && s.up && s.role == primary && !(syncing && s == source) {
 			s.held = true
 		}
 		s.fenced = false
@@ -157,7 +157,7 @@ func (w *model) meet() {
 		hangUp("both went on alone")
 		return
 	}
-	if from != nil && w.other(from).role == primary {
+	if from != nil && w.other(from).role == primary && w.other(from).disk != inconsistent {
 		hangUp("the one in use is the older one")
 		return
 	}
@@ -174,7 +174,9 @@ func (w *model) meet() {
 			s.held = false // what waited is sent again, and confirmed
 			w.note("%s goes on, linked", s.name)
 			w.check(s, "when its link came back")
-			w.settle(s)
+			if s.disk == upToDate {
+				w.settle(s)
+			}
 		}
 	}
 }
@@ -209,20 +211,20 @@ func (w *model) write() {
 	}
 	peer := w.other(s)
 	if s.held {
-		if s.disk != diskless && len(s.data) <= len(w.acked) {
+		if s.disk == upToDate && len(s.data) <= len(w.acked) {
 			w.next++
 			s.data = append(s.data, w.next)
 		}
 		return
 	}
-	if s.disk == diskless && (w.link == "" || peer.disk != upToDate) {
+	if s.disk != upToDate && (w.link == "" || peer.disk != upToDate) {
 		return // the program gets an error
 	}
 	w.next++
-	if s.disk != diskless {
+	if s.disk == upToDate {
 		s.data = append(s.data, w.next)
 	}
-	if w.link == "Connected" && peer.disk != diskless {
+	if w.link != "" && peer.disk == upToDate {
 		peer.data = append(peer.data, w.next)
 	}
 	w.acked = append(w.acked, w.next)
@@ -362,12 +364,17 @@ func (k kernel) Do(ctx context.Context, m *mirror.Mirror, verb string, options .
 			return errors.New("it is in use")
 		}
 		s.role = secondary
+	case "attach":
+		if k.link != "Connected" || s.disk != diskless || k.other(s).disk != upToDate {
+			return errors.New("it cannot be attached now")
+		}
+		k.link, k.source, s.disk, s.spoiled = "Sync", k.other(s), inconsistent, true
 	case "detach":
 		s.disk = diskless
 	case "resume-io":
 		if s.held {
 			s.held = false
-			if s.disk != diskless {
+			if s.disk == upToDate {
 				k.onward()
 				k.check(s, "when it resumed")
 				k.settle(s)

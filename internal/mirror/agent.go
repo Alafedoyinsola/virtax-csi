@@ -203,8 +203,10 @@ func (a *Agent) join(ctx context.Context, m *Mirror, state State) error {
 // yield is for a half that is out of date. What was written here and never confirmed is thrown away.
 func (a *Agent) yield(ctx context.Context, m *Mirror, state State) error {
 	switch {
+	case state.Linked() && state.Role == primary && state.Disk == diskless:
+		return a.Kernel.Do(ctx, m, "attach") // its disk failed while it was in use: that is tried again, under way
 	case state.Linked():
-		return nil // it is brought up to date, or works through the other half
+		return nil // it is brought up to date
 	case state.Role == primary && (state.Held || state.Disk != diskless):
 		// Whoever still uses it hangs on writes that will never be confirmed. With the disk taken away they fail, and
 		// then the pod can be stopped and the volume unmounted. DRBD does not join again before it was down.
