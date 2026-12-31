@@ -12,8 +12,8 @@ jobs:
   servers:
     strategy:
       fail-fast: false
-      matrix: { part: [kill, silent] }
-    name: ${{ matrix.part }}
+      matrix: { part: [kill, silent], try: [1, 2, 3] }
+    name: ${{ matrix.part }}, ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env: { IMAGE: "ghcr.io/alafedoyinsola/virtax-csi:v0.2.0" }
@@ -35,4 +35,4 @@ jobs:
           timeout 20 ssh -o ConnectTimeout=5 ubuntu@10.9.0.21 "sudo sh -c 'tail -n 30 /var/lib/virtax/services/host/virtax-csi/log || tail -n 30 /var/lib/virtax/services/host/virtax-csi/log/*'; sudo journalctl --no-pager -n 50 -u virtax-worker -u virtax-storage | cut -c1-300; free -h" || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "two-${{ matrix.part }}", path: results/, if-no-files-found: ignore }
+        with: { name: "two-${{ matrix.part }}-${{ matrix.try }}", path: results/, if-no-files-found: ignore }

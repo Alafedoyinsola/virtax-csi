@@ -74,8 +74,12 @@ monitor stop; within 90 silent || fail "virtax calls the frozen server dead" "it
 timeout 20 vx machine stop "${node[3]}" --force >/dev/null 2>&1; sleep 1
 is "virtax does not take the wish for the deed" "running, wanted stopped" "$(phases)"
 left_alone "Frozen" 40
-rows=$(written); monitor cont; t=$(now)
-if within 180 beyond $((rows + 20)); then pass "The server wakes, the machine stops, and the database comes back" "$((($(now) - t) / 1000)) s after waking, on $(where)"; else why 2>&1; give_up "The database comes back" "it does not"; fi
+# Until virtax has carried out the wish, the machine runs again, and its database may well take rows. Only then is it to move.
+halted() { [ "$(phases)" = "stopped, wanted stopped" ]; }
+before=$(written); monitor cont; t=$(now)
+if within 240 halted; then pass "The server wakes, and virtax stops the machine" "$((($(now) - t) / 1000)) s after waking"; else give_up "The server wakes, and virtax stops the machine" "after 240 s it is '$(phases)', and the pod is on $(where)"; fi
+t=$(now); rows=$(written); note "Rows it took between waking and the stop" "$((rows - before))"
+if within 120 beyond $((rows + 20)); then pass "The database comes back" "$((($(now) - t) / 1000)) s after the stop, on $(where)"; else why 2>&1; give_up "The database comes back" "it does not"; fi
 is "It is on the other server" node-2 "$(where)"
 has 2 && ! has 3 && pass "So is its volume" ok || fail "So is its volume" "it is not"
 intact "Frozen and stopped"
