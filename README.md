@@ -1,7 +1,8 @@
 # virtax-csi
 
 Kubernetes volumes that are [virtax](https://github.com/boxd-sh/virtax) disks, for clusters whose nodes are virtax
-machines. When a node's machine dies, its volumes and pods are moved to another node in seconds.
+machines. When a node's machine dies, its volumes and pods are moved to another node in seconds. A volume can also be kept
+[on two servers](#volumes-on-two-servers-experimental), so that it survives the loss of one: that part is new, and experimental.
 
 It is a [CSI](https://github.com/container-storage-interface/spec) driver: volumes are made, grown while in use,
 snapshotted, restored, cloned and moved between nodes, as file systems (ext4) or raw blocks.
@@ -59,6 +60,73 @@ served. So this shows what is done, not how fast separate servers are. The kill 
 after [17.5 s](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/51961466677), in a run whose other part failed by mistakes of the test). Runs before those had a pool that refused some reads,
 which was the test's fault, and are not counted.
 
+## Volumes on two servers (experimental)
+
+virtax confirms a write once it is in the memory of the worker's storage server. If the whole worker dies, the last
+confirmed writes can be gone, and what it had plugged in cannot safely be given to another node. The StorageClass
+`virtax-mirrored` is for data that has to outlive that:
+
+- A volume is two virtax disks, its halves, on two nodes whose machines are on different workers. DRBD, in the kernels of
+  the two nodes, confirms a write when both halves have it.
+- When the two nodes lose sight of each other, the kernel holds every write and asks which half may go on. Each node may be
+  dead, or alive and asking the same at this moment, so one place decides: an object in Kubernetes that can be claimed by
+  one of them only (`kubectl get mirrors`). Whoever cannot reach Kubernetes confirms nothing.
+- If the node that has the volume in use says nothing for 5 seconds, the other half is given the claim. From then on the
+  old node can confirm nothing any more, dead or alive. Only then are its pods deleted, and they start at the other half.
+- When the old node is back, its half is brought up to date, and what it wrote without a confirmation is dropped.
+
+[`e2e/mirror.sh`](e2e/mirror.sh) has a PostgreSQL on such a volume, on three k3s nodes and two virtax servers (0.1.28), and
+somebody on a third machine who inserts one row after the other:
+
+| What happens | Runs | What the database does |
+|-|-|-|
+| Its server loses its power | 7 of 7 | It answers again on the other server, after 19.1 to 31.4 s |
+| Its server is cut off from everybody but its disks, and lives on | 13 of 13 | It answers again on the other server, after 17.5 to 29.9 s. From 7 s after the cut on, the old one confirmed nothing, also not to its own node |
+| That server comes back. When its half is up to date, the other node's machine is killed | 8 of 8, see below | The old half is up to date 46 to 87 s after the server is back. Then the database moves to it, after 14.5 to 30.9 s |
+| The server with the other half loses its power | 14 of 14 | It goes on, the same pod, never restarted. Nobody waited longer than 7.7 s |
+| The disk under it fails | 9 of 9 | It goes on through the other half, the same pod. Its own half is whole again after 33 to 63 s |
+
+**No row that the database had confirmed was missing**, in any of the 74 comparisons, the largest with 8,061 rows. And
+wherever both halves were there again, DRBD compared all of their blocks, 25 times, and found no difference.
+
+These are all the runs ([1](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52914773339),
+[2](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52917286206),
+[3](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52918855432),
+[4](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52921329038),
+[5](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52923717040)) that came as far as breaking something, the red ones
+too. They are red for four reasons. In the first 5 cuts the old half did not get up to date in time: once because the driver
+let go of held writes too early, and DRBD then refused to join the halves, and 4 times because it copied at 250 KB/s. Both are
+mended, and the 8 cuts since then went through to the end. 5 runs went well, but the test
+did not accept a warning of DRBD's that is explained below. And 2 ended before the test began: virtax did not let go of a disk, and an image could not be downloaded.
+
+Both servers were on one GitHub runner, so this shows what is done, not how fast separate servers are.
+
+### What to know before using it
+
+- **It is new.** Once, in 46 databases made on a mirrored volume during the [trial](spike/mirror.sh) that came before this,
+  PostgreSQL found a damaged page right after the start, and the guest's kernel logged a failed write. It did not happen
+  again in 90 more databases and 192,963 writes that were read back, nor in the 34 databases of the runs above, and **I do
+  not know the cause**. That was with virtax 0.1.21; use 0.1.28.
+- The two nodes need DRBD 8.4, which virtax's own kernel does not have: run them as `--kind efi` machines, with Ubuntu
+  24.04, `linux-modules-extra` and `drbd` in `/etc/modules-load.d`, as [`scripts/mirror-image.sh`](scripts/mirror-image.sh)
+  does. Nodes without it work as before, for all other volumes.
+- The driver sets the kernel's `drbd.usermode_helper`: DRBD can be used for nothing else on these nodes.
+- A pod with such a volume can run on its two nodes only. A node with a half that is out of date is tainted
+  `csi.virtax.dev/out-of-date` until that is mended, so no new pod starts there, whatever volumes it has.
+- When a half goes on alone, the kernel logs `Voluntary context switch within RCU read-side critical section!` once. That is
+  DRBD's own mistake, in the newest Linux too: it writes to the disk under a lock that is not meant for that. With Ubuntu's
+  kernel the lock holds all the same.
+- About half as many confirmed writes per second as on a plain virtax disk, as measured in the trial.
+- It cannot be grown, copied or snapshotted yet.
+- After a failure, one half is all there is until the other one is up to date. DRBD copies what was missed, and also every
+  area of 4 MiB that was written to lately, at most 1,237 of them, or about 5 GB. It copied 14 to 35 MB/s here.
+- The published image, `v0.1.0`, does not have this yet, and `deploy/virtax-csi.yaml` on this branch does not work with it.
+  Build your own: `docker build -t IMAGE .`
+- The nodes talk to each other on the ports from 7801 up, without a password or encryption. Keep others away from them.
+- If Kubernetes cannot be reached either when the two nodes part, writes are held until it can be.
+- One gap is known: if virtax refuses a write to one half, this is noted within a second. Should the good half's server die
+  before that, or while Kubernetes cannot be reached, then the other half may go on without what was confirmed since.
+
 ## How it is built
 
 ```
@@ -83,6 +151,10 @@ A volume is taken from one machine for another only if virtax says that the firs
 its serial number, not by the order in which disks appeared, and never formats one that has something on it.
 
 **Failover** ([`internal/failover`](internal/failover)) runs in the controller, in the one replica that leads.
+
+**Mirrored volumes** ([`internal/mirror`](internal/mirror)). [`agent.go`](internal/mirror/agent.go) runs on each node with a
+half and does the one next thing it needs, [`fence.go`](internal/mirror/fence.go) answers the kernel's question, and
+[`takeover.go`](internal/mirror/takeover.go), in the controller, moves a volume away from a node that is silent.
 
 ## Install
 
@@ -124,7 +196,10 @@ Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-
 | [`failover`](e2e/failover.sh) | real virtax, 3 k3s nodes | The above |
 | [`two servers`](e2e/servers.sh) | real virtax on 2 servers, 3 k3s nodes | The above, with two servers |
 
-The last four install virtax on a GitHub runner: fork this and run the
+| [`mirrored volumes`](e2e/mirror.sh) | real virtax on 2 servers, 3 k3s nodes, two of them with DRBD | The above, on [each change](.github/workflows/mirrored.yml) to the branch `mirrored-volumes` |
+| [the fault model](internal/mirror/model_test.go) | simulated DRBD and Kubernetes | 4,000 random sequences of crashes, cuts, lost answers and failing disks, with the real agent and takeover. No confirmed write may be missing, and every volume has to recover |
+
+Those on a real virtax install it on a GitHub runner: fork this and run the
 [`e2e`](.github/workflows/e2e.yml) workflow, or read [its runs](https://github.com/Alafedoyinsola/virtax-csi/actions/workflows/e2e.yml).
 On a host of your own, `scripts/install-virtax.sh`, `scripts/install-broker.sh demo IMAGE` and `e2e/k8s.sh` do the same.
 
@@ -136,7 +211,8 @@ On a host of your own, `scripts/install-virtax.sh`, `scripts/install-broker.sh d
 - A volume is for one node at a time (ReadWriteOnce, ReadWriteOncePod), as a virtax disk is.
 - ext4 only: the machines' kernel has no xfs.
 - 24 volumes per node. virtax accepts more, but a machine has 26 PCI slots for them.
-- If a whole virtax worker is lost, nothing moves, on purpose: virtax cannot know that its machines stopped. A person has to decide.
+- If a whole virtax worker is lost, plain volumes do not move, on purpose: virtax cannot know that its machines stopped. A person
+  has to decide. [Mirrored volumes](#volumes-on-two-servers-experimental) do move, and have [limits of their own](#what-to-know-before-using-it).
 - A snapshot is of one volume at one moment, as after a power cut. Programs that flush what they confirm are fine.
 - With several virtax workers, tested on two that shared one host. Not tested on servers of their own, or on more than two.
 
@@ -144,7 +220,8 @@ On a host of your own, `scripts/install-virtax.sh`, `scripts/install-broker.sh d
 
 All of it, for the [virtax holiday hackathon](https://virtax.dev/hackathon) of December 2026: the driver, broker,
 failover, tests and scripts. Not mine are the protocol files in [`proto`](proto), which are virtax's (Apache-2.0), the
-code generated from them in `internal/pb`, and the Kubernetes sidecars that every CSI driver uses.
+code generated from them in `internal/pb`, the Kubernetes sidecars that every CSI driver uses, and DRBD,
+which is a part of Linux.
 
 It began with [spikes](spike) on real virtax, to learn what a driver can rely on: a disk is there 140 ms after it is
 plugged in, its serial number is cut to 20 characters, a stopped machine still holds its disks, a machine cannot reach
