@@ -3,7 +3,7 @@
 # virtax's own kernel has no way to a disk on another machine, so these machines bring their own (vx machine create --kind efi).
 # usage: mirror-image.sh DIRECTORY   leaves node.raw there, and beside it the key that opens it. For a trial, and nothing else.
 set -euo pipefail
-to=$1; mkdir -p "$to/www"; raw=$to/www/node.raw root=$to/root
+to=$1; mkdir -p "$to"; raw=$to/node.raw root=$to/root
 url=https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img
 step() { printf '\n-- image: %s (%s s)\n' "$*" "$SECONDS"; }
 

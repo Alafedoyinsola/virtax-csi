@@ -28,15 +28,23 @@ E
 }
 
 say "the machines"
-(cd "$dir/www" && exec python3 -m http.server --bind 10.9.0.1 8000 >/dev/null 2>&1) & served=$!
-trap 'kill $served $(jobs -p) 2>/dev/null' EXIT
+trap 'kill $(jobs -p) 2>/dev/null' EXIT
+sha256sum < "$dir/node.raw" > /tmp/sum & summed=$!
 net=$(vx network create --name mirror --json | id); t=$(now)
-system=$(vx disk from-url http://10.9.0.1:8000/node.raw --name system --json | id)
 base=$(vx disk from-image docker.io/library/postgres:17-alpine --name client --json | id)
-timeout 240 vx disk wait "$system" >/dev/null && timeout 120 vx disk wait "$base" >/dev/null || { vx disk get "$system"; fail "The disks to start from" "they are not ready"; finish; exit 1; }
-note "The disks to start from" "$((($(now) - t) / 1000)) s"
+timeout 120 vx disk wait "$base" >/dev/null
 client=$(timeout 120 vx machine create "$base" --name client --on worker-0 --memory 512M --net "eth0=$net:10.64.8.5" --wait --json -- sleep 86400 | id)
 [ -n "$client" ] || { fail "The third machine starts" "it does not"; finish; exit 1; }
+inside -- apk add -q openssh-client zstd coreutils util-linux >/dev/null || { fail "The third machine gets its tools" "it does not"; finish; exit 1; }
+# virtax fetches a disk only from a public address, so the image goes in through the third machine. A new disk is not
+# blank, it has an ext4 on it. So it is made blank first, and what is in it is compared afterwards.
+system=$(vx disk create 4G --name system --json | id); vx disk wait "$system" >/dev/null
+vx machine plug "$client" block system "$system" >/dev/null; within 20 dev "$client" system; to=$(dev "$client" system)
+limit=300; zstd -q -1 -T0 -c "$dir/node.raw" | inside --input -- sh -c "blkdiscard -f -z $to && zstd -dcq | dd of=$to bs=4M iflag=fullblock conv=sparse,fsync 2>/dev/null"
+wait $summed; is "The image is in" "$(cut -c1-16 /tmp/sum)" "$(inside -- sh -c "sha256sum < $to" </dev/null | cut -c1-16)"; limit=60
+[ $bad = 0 ] || { finish; exit 1; }
+vx machine unplug "$client" system >/dev/null; within 20 gone "$client" system
+note "The disks to start from" "$((($(now) - t) / 1000)) s"
 start() { # node, server, last part of its address, more blocks
   local boot data
   boot=$(vx disk copy "$system" --name "$1-boot" --json | id); vx disk wait "$boot" >/dev/null
@@ -46,7 +54,6 @@ start() { # node, server, last part of its address, more blocks
 plain=$(vx disk create 1G --name plain --json | id); vx disk wait "$plain" >/dev/null
 t=$(now); m[a]=$(start a worker-1 11 --block "plain=$plain"); m[b]=$(start b worker-0 12)
 [ -n "${m[a]}" ] && [ -n "${m[b]}" ] || give_up "Machines with a system of their own start" "a: '${m[a]}', b: '${m[b]}'"
-inside -- apk add -q openssh-client >/dev/null || give_up "The third machine gets ssh" "it does not"
 inside --input -- sh -c 'mkdir -p /root/.ssh; cat > /root/.ssh/key; chmod 600 /root/.ssh/key' < "$dir/key"
 inside --input -- sh -c 'cat > /root/.ssh/config' <<'E'
 Host a
@@ -97,20 +104,22 @@ chmod +x /usr/local/sbin/may-i
 cat > /etc/drbd.d/db.res <<'R'
 resource db {
   device /dev/drbd0; meta-disk internal; disk /dev/disk/by-id/virtio-mirror;
-  net { protocol C; timeout 40; ping-int 5; ping-timeout 20; connect-int 5; }
-  disk { fencing resource-and-stonith; }
+  net { protocol C; verify-alg crc32c; timeout 40; ping-int 5; ping-timeout 20; connect-int 5; }
+  disk { fencing resource-and-stonith; c-plan-ahead 0; resync-rate 100M; }
   handlers { fence-peer "/usr/local/sbin/may-i"; }
   on a { address 10.64.8.11:7789; }
   on b { address 10.64.8.12:7789; }
 }
 R
+# A new disk of virtax's has an ext4 on it, another one on each. All zeros, the two are the same.
+blkdiscard -f -z /dev/disk/by-id/virtio-mirror
 modprobe drbd; yes yes | drbdadm create-md db >/dev/null 2>&1; drbdadm up db
 sync -f /etc
 E
 done
 connected() { [ "$(ask a 'drbdadm cstate db')" = Connected ]; }
 within 40 connected || give_up "The two disks find each other" "$(ask a 'drbdadm cstate db')"
-# Both are new and read as zeros, so there is nothing to copy first.
+# Both are all zeros, so there is nothing to copy first.
 ask a 'drbdadm new-current-uuid --clear-bitmap db || drbdadm -- --clear-bitmap new-current-uuid db'
 whole() { [ "$(ask "${1:-a}" 'drbdadm dstate db')" = UpToDate/UpToDate ]; }
 within 30 whole || give_up "The two disks are one" "$(ask a 'drbdadm dstate db')"
@@ -122,7 +131,7 @@ set -e
 bin=/usr/lib/postgresql/16/bin
 drbdadm primary db
 make() { # name, device, port
-  mkfs.ext4 -q -E nodiscard "$2"; mkdir -p "/srv/$1"; mount "$2" "/srv/$1"; install -d -o postgres -m 700 "/srv/$1/data"
+  mkfs.ext4 -q -F -E nodiscard "$2"; mkdir -p "/srv/$1"; mount "$2" "/srv/$1"; install -d -o postgres -m 700 "/srv/$1/data"
   runuser -u postgres -- $bin/initdb -D "/srv/$1/data" -U postgres -A trust >/dev/null
   printf "listen_addresses = '*'\nport = $3\nshared_buffers = 32MB\n" >> "/srv/$1/data/postgresql.conf"
   echo 'host all all 10.64.0.0/10 trust' >> "/srv/$1/data/pg_hba.conf"; sync -f "/srv/$1"
@@ -133,6 +142,12 @@ make() { # name, device, port
 make mirror /dev/drbd0 5432
 make plain /dev/disk/by-id/virtio-plain 5433
 E
+# Every block of the one is compared with the other's, before anything is broken.
+verified() { [ "$(ask a 'drbdadm cstate db')" = Connected ]; }
+ask a 'sync; drbdadm verify db'; sleep 1; t=$(now)
+within 90 verified || give_up "The two disks are compared" "$(ask a 'cat /proc/drbd')"
+differ=$(ask a "sed -nE 's/.* oos:([0-9]+).*/\\1/p' /proc/drbd"); compared=$(ask a "dmesg | grep -oE 'Online verify done.*' | tail -n 1")
+if [ "$differ" = 0 ] && [ -n "$compared" ]; then pass "The two disks are the same, block for block" "$compared"; else fail "The two disks are the same, block for block" "KiB that differ: '$differ'; $compared"; fi
 # Writes one row after the other and notes each number when the database has confirmed it, and not before.
 inside --input -- sh -c 'cat > /write' <<'E'
 seq 1 5000000 | sed 's/.*/insert into kept values (&) returning n;/' | psql "host=$1 port=$2 user=postgres connect_timeout=5 keepalives_idle=2 keepalives_interval=1 keepalives_count=3 tcp_user_timeout=5000" -qAt -v ON_ERROR_STOP=1 > "/confirmed-$3" 2> "/refused-$3"
@@ -220,5 +235,5 @@ say "a starts anew, and is the second disk from now on"
 timeout 60 vx machine stop "${m[a]}" --force --wait >/dev/null; timeout 60 vx machine start "${m[a]}" --wait >/dev/null; t=$(now)
 within 200 opens a || give_up "a starts again" "it does not"
 ask a 'modprobe drbd; drbdadm up db' >/dev/null
-if within 60 whole b; then pass "a has caught up with b" "$(ask b 'drbdadm role db; drbdadm dstate db' | tr '\n' ' ')"; else fail "a has caught up with b" "$(ask b 'drbdadm cstate db; drbdadm dstate db' | tr '\n' ' ')"; fi
+if within 60 whole b; then pass "a has caught up with b" "$(ask b 'drbdadm role db; drbdadm dstate db' | tr '\n' ' ')on $(vx machine get "${m[a]}" | awk '/Worker:/ { print $2; exit }')"; else fail "a has caught up with b" "$(ask b 'drbdadm cstate db; drbdadm dstate db' | tr '\n' ' ')"; fi
 finish
