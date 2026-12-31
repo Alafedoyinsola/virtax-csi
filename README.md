@@ -7,9 +7,10 @@ machines. When a node's machine dies, its volumes and pods are moved to another 
 It is a [CSI](https://github.com/container-storage-interface/spec) driver: volumes are made, grown while in use,
 snapshotted, restored, cloned and moved between nodes, as file systems (ext4) or raw blocks.
 
-**[Watch the demo](https://cdn.jsdelivr.net/gh/Alafedoyinsola/virtax-csi@65897f0/docs/demo.mp4)** (2:12, [file](docs/demo.mp4)): a node is killed under
-a database, with a clock running. It was [recorded](.github/workflows/demo.yml) on a real virtax by
-[`e2e/scenes.sh`](e2e/scenes.sh).
+**[Watch the demo](https://cdn.jsdelivr.net/gh/Alafedoyinsola/virtax-csi@e8a2d35/docs/demo.mp4)** (2:46, [file](docs/demo.mp4)): a node is killed
+under a database, and then a whole server loses its power, both with a clock running. It was
+[recorded](.github/workflows/demo.yml) on a real virtax, in two runs, by [`e2e/scenes.sh`](e2e/scenes.sh) and
+[`e2e/scenes-mirror.sh`](e2e/scenes-mirror.sh).
 
 ## When a node dies
 
