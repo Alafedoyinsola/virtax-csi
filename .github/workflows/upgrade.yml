@@ -14,19 +14,17 @@ jobs:
   upgrade:
     strategy:
       fail-fast: false
-      matrix: { nodes: [2, 3], to: [here, v0.2.0] }
-    name: ${{ matrix.nodes }} nodes, to ${{ matrix.to }}
+      matrix: { include: [{ nodes: 2 }, { nodes: 3 }, { nodes: 2, before: v0.2.0 }] }
+    name: ${{ matrix.nodes }} nodes${{ matrix.before && ', stuck before' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env: { OLD: "ghcr.io/alafedoyinsola/virtax-csi:v0.1.0", NEW: "ghcr.io/alafedoyinsola/virtax-csi:v0.2.0" }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - run: |
-          docker pull -q "$OLD" & docker pull -q "$NEW" & bash scripts/install-virtax.sh; wait
-          [ "${{ matrix.to }}" = here ] || { git show "${{ matrix.to }}:deploy/virtax-csi.yaml" > /tmp/to.yaml; echo "TO=/tmp/to.yaml" >> "$GITHUB_ENV"; }
+      - run: docker pull -q "$OLD" & docker pull -q "$NEW" & bash scripts/install-virtax.sh; wait
       - run: bash scripts/install-broker.sh demo "$OLD"
-      - run: bash e2e/upgrade.sh ${{ matrix.nodes }}
+      - run: bash e2e/upgrade.sh ${{ matrix.nodes }} ${{ matrix.before }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "upgrade-${{ matrix.nodes }}-${{ matrix.to }}", path: results/, if-no-files-found: ignore }
+        with: { name: "upgrade-${{ matrix.nodes }}${{ matrix.before }}", path: results/, if-no-files-found: ignore }

@@ -193,6 +193,22 @@ You need a virtax cluster (0.1.21 is what this is tested with, and 0.1.28 for mi
 
 Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-csi:v0.2.0`, for x86-64.
 
+### From v0.1.0
+
+```sh
+kubectl apply -f deploy/virtax-csi.yaml
+```
+
+That is all. [`e2e/upgrade.sh`](e2e/upgrade.sh) does it under a PostgreSQL that is written to, with the published images. It
+is done after 4 to 12 s. The database stays the same pod, never restarted, nobody waited longer than 0.3 s, and no confirmed
+row was missing. What v0.1.0 made works on: a volume grows and moves to another node, a snapshot is restored, and when the
+database's machine is killed, the database comes back on another node. ([The run](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52999310031): the two jobs to "here".)
+
+- **Take this file, not the one of the tag `v0.2.0`.** On a cluster with only two nodes, that one never finishes: its second
+  controller waits for a third node. The red job of the same run shows it. Volumes work all the same, and applying this file mends it.
+- **Leave the broker as it is.** Its code is the same in both versions. To change its image, virtax has to restart the worker,
+  and if there is only one worker, virtax refuses that until all of its machines are stopped.
+
 ## Tests
 
 | | On | What |
@@ -201,6 +217,7 @@ Then use the StorageClass `virtax`. The image is `ghcr.io/alafedoyinsola/virtax-
 | [`sanity`](e2e/sanity.sh) | real virtax | csi-sanity through the broker, with real disks: 75 passed, 0 failed, 32 skipped, 1 pending |
 | [`k8s`](e2e/k8s.sh) | real virtax, 2 k3s nodes | A volume's whole life, with its data checked at each step. No disk is left behind, and virtax's key is in no Secret |
 | [`failover`](e2e/failover.sh) | real virtax, 3 k3s nodes | The above |
+| [`upgrade`](e2e/upgrade.sh) | real virtax, 2 and 3 k3s nodes | From v0.1.0 to this version, under a database |
 | [`two servers`](e2e/servers.sh) | real virtax on 2 servers, 3 k3s nodes | The above, with two servers |
 
 | [`mirrored volumes`](e2e/mirror.sh) | real virtax on 2 servers, 3 k3s nodes, two of them with DRBD | The above. [Started by hand](.github/workflows/mirrored.yml), or by a change to the branch `mirrored-volumes` |

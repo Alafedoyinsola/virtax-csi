@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # From v0.1.0 to the driver in deploy/virtax-csi.yaml, or in the file TO, while a database is written to. Both images are
-# the published ones.
-# usage: upgrade.sh NODES   3, or 2: the fewest on which there is room for both controllers
+# the published ones, and the broker stays the old one, as the README says.
+# usage: upgrade.sh NODES [TAG]   3, or 2: the fewest on which there is room for both controllers. With a TAG, that version's
+#                               install file is applied before, and left the time to get stuck
 set -Euo pipefail
 . "$(dirname "$0")/../spike/lib.sh"
 nodes=$1 memory=2560M to=${TO:-deploy/virtax-csi.yaml}
@@ -28,7 +29,13 @@ app=$(kube get pod app -o 'jsonpath={.metadata.uid}')
 
 say "the install file of ${new##*:} is applied"
 for n in $(seq "$nodes"); do docker save "$new" | vx machine exec "${node[$n]}" --input -- ctr -n k8s.io images import - >/dev/null || give_up "The new image is on node-$n" "it is not"; done
-was=$(who) before=$(written) t=$(now)
+was=$(who) before=$(written)
+if [ -n "${2:-}" ]; then
+  git show "$2:deploy/virtax-csi.yaml" | apply || fail "The file of $2 is applied before" "it is not"
+  if kube -n virtax-csi rollout status deploy/controller --timeout=40s >/dev/null 2>&1; then note "With the file of $2" "the controllers are changed"
+  else note "With the file of $2" "the controllers are not changed after 40 s: $(kube -n virtax-csi get pods --no-headers | awk '/^controller/ { print $3 }' | sort | uniq -c | xargs)"; fi
+fi
+t=$(now)
 apply < "$to" && pass "Kubernetes takes it" ok || fail "Kubernetes takes it" "it does not"
 for part in ds/node deploy/controller; do
   if kube -n virtax-csi rollout status $part --timeout=150s >/dev/null 2>&1; then pass "$part is changed" "$((($(now) - t) / 1000)) s after it was applied"
@@ -58,19 +65,5 @@ kube delete pod moved restored fresh --wait=true >/dev/null; kube delete volumes
 only_the_database() { [ "$(ours)" = 1 ]; }
 within 60 only_the_database && pass "They are removed, and no disk is left behind" ok || fail "They are removed, and no disk is left behind" "there are $(ours) disks, and one is in use"
 
-if [ "$nodes" = 3 ]; then
-  survive "The machine is killed" 3 vx machine stop "${node[3]}" --force
-  finish; exit
-fi
-
-say "the broker is changed too"
-docker tag "$new" localhost:5000/virtax-csi:new; docker push -q localhost:5000/virtax-csi:new
-sed -i 's|/virtax-csi:e2e"|/virtax-csi:new"|' cluster.toml
-was=$(who) before=$(written) t=$(now)
-timeout 300 ./virtax-install-linux-x86_64 up cluster.toml > /tmp/up 2>&1; code=$?
-note "virtax-install up" "ended with $code after $((($(now) - t) / 1000)) s"
-grep -vE '^ +ok:|warning:' /tmp/up | cut -c1-250
-vx machine list
-within 180 beyond $(($(written) + 100)) && note "The database" "takes rows. The longest that it kept anybody waiting: $(longest "$before")" || note "The database" "takes no rows"
-note "Its pod" "it was $was, and is $(who)"
+[ "$nodes" != 3 ] || survive "The machine is killed" 3 vx machine stop "${node[3]}" --force
 finish
