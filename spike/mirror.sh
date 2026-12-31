@@ -145,12 +145,15 @@ make() { # name, device, port
 make mirror /dev/drbd0 5432
 make plain /dev/disk/by-id/virtio-plain 5433
 E
-# Every block of the one is compared with the other's, before anything is broken.
 verified() { [ "$(ask a 'drbdadm cstate db')" = Connected ]; }
-ask a 'sync; drbdadm verify db'; sleep 1; t=$(now)
-within 90 verified || give_up "The two disks are compared" "$(ask a 'cat /proc/drbd')"
-differ=$(ask a "sed -nE 's/.* oos:([0-9]+).*/\\1/p' /proc/drbd"); compared=$(ask a "dmesg | grep -oE 'Online verify done.*' | tail -n 1")
-if [ "$differ" = 0 ] && [ -n "$compared" ]; then pass "The two disks are the same, block for block" "$compared"; else fail "The two disks are the same, block for block" "KiB that differ: '$differ'; $compared"; fi
+same() { # when: compares every block of the one with the other's
+  local differ compared
+  ask a 'sync; drbdadm verify db'; sleep 1
+  within 90 verified || give_up "The two disks are compared, $1" "$(ask a 'cat /proc/drbd')"
+  differ=$(ask a "sed -nE 's/.* oos:([0-9]+).*/\\1/p' /proc/drbd"); compared=$(ask a "dmesg | grep -oE 'Online verify done.*' | tail -n 1")
+  if [ "$differ" = 0 ] && [ -n "$compared" ]; then pass "The two disks are the same, block for block, $1" "$compared"; else fail "The two disks are the same, block for block, $1" "KiB that differ: '$differ'; $compared"; fi
+}
+same "before anything is broken"
 # Writes one row after the other and notes each number when the database has confirmed it, and not before.
 inside --input -- sh -c 'cat > /write' <<'E'
 seq 1 5000000 | sed 's/.*/insert into kept values (&) returning n;/' | psql "host=$1 port=$2 user=postgres connect_timeout=5 keepalives_idle=2 keepalives_interval=1 keepalives_count=3 tcp_user_timeout=5000" -qAt -v ON_ERROR_STOP=1 > "/confirmed-$3" 2> "/refused-$3"
@@ -238,5 +241,9 @@ say "a starts anew, and is the second disk from now on"
 timeout 60 vx machine stop "${m[a]}" --force --wait >/dev/null; timeout 60 vx machine start "${m[a]}" --wait >/dev/null; t=$(now)
 within 200 opens a || give_up "a starts again" "it does not"
 ask a 'modprobe drbd; drbdadm up db' >/dev/null
-if within 60 whole b; then pass "a has caught up with b" "$(ask b 'drbdadm role db; drbdadm dstate db' | tr '\n' ' ')on $(vx machine get "${m[a]}" | awk '/Worker:/ { print $2; exit }')"; else fail "a has caught up with b" "$(ask b 'drbdadm cstate db; drbdadm dstate db' | tr '\n' ' ')"; fi
+# When the two met again both were in charge. DRBD does not let that be: it hangs up, and has to be told to call again.
+# It is not told whose data to throw away. If it finds that both have gone on alone it refuses, and this fails.
+note "What b says of a, until it is told to call again" "$(ask b 'drbdadm cstate db')"
+ask b 'drbdadm connect db' >/dev/null
+if within 60 whole b; then pass "a has caught up with b" "$(ask b 'drbdadm role db; drbdadm dstate db' | tr '\n' ' ')on $(vx machine get "${m[a]}" | awk '/Worker:/ { print $2; exit }')"; same "after a has caught up"; else fail "a has caught up with b" "$(ask b 'drbdadm cstate db; drbdadm dstate db' | tr '\n' ' ')"; fi
 finish

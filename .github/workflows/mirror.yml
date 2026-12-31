@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [power, cutoff]
-        version: ["0.1.21"]
+        version: ["0.1.21", "0.1.28"]
         try: [1, 2, 3, 4]
     name: ${{ matrix.part }}, virtax ${{ matrix.version }}, ${{ matrix.try }}
     runs-on: ubuntu-24.04
