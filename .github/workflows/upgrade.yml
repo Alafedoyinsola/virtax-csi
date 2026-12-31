@@ -3,7 +3,7 @@ name: upgrade
 on:
   push:
     branches: ["**"]
-    paths: [deploy/**, e2e/upgrade.sh, e2e/cluster.sh, e2e/volumes.sh, e2e/writing.sh, .github/workflows/upgrade.yml]
+    paths: [deploy/**, e2e/upgrade.sh, e2e/cluster.sh, e2e/volumes.sh, e2e/writing.sh, e2e/database.yaml, scripts/install-virtax.sh, scripts/install-broker.sh, .github/workflows/upgrade.yml]
   workflow_dispatch:
 permissions:
   contents: read
