@@ -19,7 +19,7 @@ jobs:
       matrix:
         part: [power, cutoff]
         version: ["0.1.21"]
-        try: [1, 2, 3]
+        try: [1, 2, 3, 4]
     name: ${{ matrix.part }}, virtax ${{ matrix.version }}, ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -38,8 +38,9 @@ jobs:
         run: |
           sudo apt-get update -qq; sudo apt-get install -yqq qemu-utils cloud-guest-utils >/dev/null
           bash scripts/mirror-image.sh "$RUNNER_TEMP/mirror" > image.log 2>&1 & image=$!
-          bash scripts/install-two.sh
+          bash scripts/install-two.sh & two=$!
           wait $image || { cat image.log; exit 1; }
+          wait $two
           cat image.log
       - name: the trial
         if: steps.processor.outputs.works

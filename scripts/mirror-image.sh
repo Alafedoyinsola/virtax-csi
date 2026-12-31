@@ -18,9 +18,10 @@ loop=$(sudo losetup --find --show --partscan "$raw"); sudo udevadm settle
 sudo growpart "$loop" 1; sudo udevadm settle
 sudo e2fsck -pf "${loop}p1" || [ $? = 1 ]; sudo resize2fs "${loop}p1" 2>&1 | tail -1
 mkdir -p "$root"; sudo mount "${loop}p1" "$root"; sudo mount "${loop}p16" "$root/boot"
-for d in dev proc sys; do sudo mount --bind /$d "$root/$d"; done
-out() { sudo umount "$root/dev" "$root/proc" "$root/sys" "$root/boot" "$root" 2>/dev/null; sudo losetup -d "$loop" 2>/dev/null; }
-trap out EXIT
+# Private: what others mount under /sys meanwhile (virtax's pool does) would appear here as well, and hold it.
+for d in dev proc sys; do sudo mount --bind --make-private /$d "$root/$d"; done
+out() { sudo umount "$root/dev" "$root/proc" "$root/sys" "$root/boot" "$root" && sudo losetup -d "$loop"; }
+trap 'grep " $root" /proc/self/mounts; out' EXIT
 
 step "what goes in"
 sudo rm -f "$root/etc/resolv.conf"; sudo cp -L /etc/resolv.conf "$root/etc/resolv.conf"
