@@ -57,12 +57,13 @@ If the node's kernel crashes instead, virtax boots the machine again, and the da
 The second row is why a silent server is left alone: a volume given to another node then would have had two writers.
 
 Both servers were on one GitHub runner, the second as a virtual machine, with a pool over NVMe/TCP that the runner
-served. So this shows what is done, not how fast separate servers are. The kill has passed in all 6 runs on it.
-[One run](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52928188951/attempts/2) of v0.2.0 failed in the last row: 75 s after waking, the database was still on the
-server that had been frozen, and took rows there. So the machine was running, and virtax had most likely not stopped it yet,
-but the test did not look. No row was missing. The test now waits for the stop, and this has not happened again.
-Runs before those had a pool that refused some reads,
-which was the test's fault, and are not counted.
+served. So this shows what is done, not how fast separate servers are. The kill has passed in all 6 runs
+that count. The first runs do not: their pool refused some reads, which was the test's fault.
+
+[One run](https://github.com/Alafedoyinsola/virtax-csi/actions/runs/52928188951/attempts/2) of v0.2.0 failed in the last row:
+75 s after waking, the database was still on the server that had been frozen, and took rows there. So the machine was
+running, and virtax had most likely not stopped it yet, but the test did not look. No row was missing. The test now waits
+for the stop, and this has not happened again.
 
 ## Volumes on two servers (experimental)
 
