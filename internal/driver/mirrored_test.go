@@ -12,13 +12,14 @@ import (
 	"github.com/Alafedoyinsola/virtax-csi/internal/fake"
 	"github.com/Alafedoyinsola/virtax-csi/internal/mirror"
 	"github.com/Alafedoyinsola/virtax-csi/internal/pb/machine"
+	"github.com/Alafedoyinsola/virtax-csi/internal/virtax"
 )
 
 // startMirrored has node-1 and node-2 on one server, and node-3 on another.
 func startMirrored(t *testing.T) (*fake.Virtax, *Controller, *fake.Mirrors) {
 	v, c := start(t)
 	for name, server := range map[string]string{"node-1": "wrk_1", "node-2": "wrk_1", "node-3": "wrk_2"} {
-		v.Place(v.AddMachine(name, nil), server)
+		v.Place(v.AddMachine(name, map[string]string{virtax.LabelCluster: here}), server)
 	}
 	store := &fake.Mirrors{}
 	c.Mirrors, c.Able = store, func(context.Context) ([]string, error) { return []string{"node-1", "node-2", "node-3"}, nil }

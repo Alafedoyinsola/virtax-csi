@@ -77,7 +77,7 @@ type Drive struct {
 	Node  string
 }
 
-var line = regexp.MustCompile(`(?m)^ *(\d+): cs:(\S+) ro:([^/ ]+)/(\S+) ds:([^/ ]+)/(\S+) \S (\S)`)
+var line = regexp.MustCompile(`(?m)^ *(\d+): cs:(\S+) ro:([^/ ]+)/(\S+) ds:([^/ ]+)/(\S+) . (\S)`)
 
 func parse(text string, number int64) State {
 	for _, found := range line.FindAllStringSubmatch(text, -1) {
@@ -142,14 +142,17 @@ func (d *Drive) run(ctx context.Context, tool string, args ...string) (string, e
 	return string(said), err
 }
 
-func (d *Drive) admin(ctx context.Context, m *Mirror, verb string, options ...string) (string, error) {
-	args := append([]string{"-c", d.file(m), verb}, options...)
-	return d.run(ctx, "drbdadm", append(args, m.Name)...)
+func (d *Drive) admin(ctx context.Context, m *Mirror, verb string) (string, error) {
+	return d.run(ctx, "drbdadm", "-c", d.file(m), verb, m.Name)
 }
 
-// Do runs one of drbdadm's commands.
+// Do runs one of DRBD's commands. Those with options go to the kernel without the detour through the file.
 func (d *Drive) Do(ctx context.Context, m *Mirror, verb string, options ...string) error {
-	_, err := d.admin(ctx, m, verb, options...)
+	if len(options) > 0 {
+		_, err := d.run(ctx, "drbdsetup", append([]string{verb, strconv.FormatInt(m.Spec.Number, 10)}, options...)...)
+		return err
+	}
+	_, err := d.admin(ctx, m, verb)
 	return err
 }
 

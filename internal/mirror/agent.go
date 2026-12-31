@@ -142,16 +142,8 @@ func (a *Agent) Tend(ctx context.Context, m *Mirror) error {
 		return a.raise(ctx, m, other, device)
 	}
 	switch {
-	case m.Status.Made && m.Status.Alone == "" && state.Disk == diskless:
-		// This server refused a write, so what is confirmed from now on is at the other half only. That has to be known
-		// before this one is brought up again, or it could be taken for a good one.
-		_, err := Change(ctx, a.Store, m.Name, func(m *Mirror) error {
-			if m.Status.Alone != "" {
-				return nil
-			}
-			return m.Claim(other.Node)
-		})
-		return err
+	case m.Status.Made && m.Status.Alone != other.Node && state.Disk == diskless:
+		return a.handOver(ctx, m.Name)
 	case state.Role != primary && state.Disk == diskless:
 		return a.Kernel.Down(ctx, m) // and up again the next time
 	case !m.Status.Made:
@@ -274,6 +266,35 @@ func (a *Agent) heal(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+// handOver is for a half whose disk failed: this server refused a write. What is confirmed from now on is at the other half
+// only, if that is good. This has to be known before the disk is used again, or it would be taken for a good one.
+func (a *Agent) handOver(ctx context.Context, name string) error {
+	m, err := a.Store.Get(ctx, name)
+	if err != nil {
+		return err
+	}
+	_, other, _ := m.Half(a.Node)
+	state, err := a.Kernel.State(m.Spec.Number)
+	if err != nil || state.Disk != diskless || m.Status.Alone == other.Node {
+		return err
+	}
+	switch {
+	case m.Status.Alone == "" || state.Linked() && state.PeerDisk == upToDate:
+		m.Status.Alone = ""
+		if err := m.Claim(other.Node); err != nil {
+			return err
+		}
+		klog.Warningf("the disk of %s failed here: the other half has everything now", name)
+		_, err = a.Store.Update(ctx, m)
+		return err
+	case !state.Linked():
+		return errors.New("its disk failed, and it is not known whether the other half has more: both have to be there")
+	case state.Role != primary:
+		return a.Kernel.Down(ctx, m) // the other half was not good yet, so this one still has everything that anybody has
+	}
+	return nil
 }
 
 // Ask reports whether this node's half may go on alone, for the kernel. An error is no answer.

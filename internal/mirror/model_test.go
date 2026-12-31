@@ -110,7 +110,15 @@ func (w *model) meet() {
 		return
 	}
 	if a.disk == diskless || b.disk == diskless {
-		return // only a disk that fails while they are linked is looked at here
+		good := a
+		if a.disk == diskless {
+			good = b
+		}
+		if good.disk == upToDate { // the one without a disk works through the other one again
+			w.link, a.held, b.held = "Connected", false, false
+			w.check(good, "when it was linked to one without a disk")
+		}
+		return
 	}
 	hangUp := func(why string) {
 		w.note("they hang up: %s", why)
@@ -540,10 +548,20 @@ func (w *model) happen() {
 		s.api = true
 	case 10:
 		if w.link == "Connected" && s.disk == upToDate && w.other(s).disk == upToDate && w.mirror().Status.Made && w.rand.IntN(3) == 0 {
+			// The two write to Kubernetes what happened at their next look. Should the good one die before that, or while
+			// Kubernetes cannot be reached, then the other one may go on without what was confirmed in between. That is
+			// the one known gap, and the README has it. So here they look at once.
+			if !s.api || !w.other(s).api {
+				return
+			}
 			w.note("the disk of %s refuses a write", s.name)
-			s.disk = diskless
 			good := w.other(s)
-			good.history = append(slices.Clone(good.history), -w.next)
+			w.next++
+			s.disk, good.history = diskless, append(slices.Clone(good.history), w.next)
+			before := w.inside
+			w.inside = true
+			w.tend(s)
+			w.inside = before
 		}
 	case 11:
 		if w.rand.IntN(4) == 0 && w.pod.alive && w.pod.api && !w.pod.held {
