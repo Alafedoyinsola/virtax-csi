@@ -5,7 +5,7 @@ name: mirrored volumes
 on:
   push:
     branches: [mirrored-volumes]
-    paths: ["**.go", go.*, Dockerfile, deploy/**, e2e/**, scripts/mirror-image.sh, scripts/install-two.sh, .github/workflows/mirrored.yml]
+    paths: ["**.go", "!**_test.go", go.*, Dockerfile, deploy/**, e2e/**, scripts/mirror-image.sh, scripts/install-two.sh, .github/workflows/mirrored.yml]
   workflow_dispatch:
 permissions:
   contents: read

@@ -120,6 +120,10 @@ func (w *model) meet() {
 		}
 		if good.disk == upToDate { // the one without a disk works through the other one again
 			w.link, a.held, b.held = "Connected", false, false
+			if w.other(good).role == primary { // then what is written is written here only, and DRBD notes that
+				w.next++
+				good.history = append(slices.Clone(good.history), w.next)
+			}
 			w.check(good, "when it was linked to one without a disk")
 		}
 		return
