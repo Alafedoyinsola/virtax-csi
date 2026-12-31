@@ -104,7 +104,9 @@ func configuration(m *Mirror, node, device string) string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "global { usage-count no; }\nresource %s {\n", m.Name)
 	text.WriteString("  net { protocol C; verify-alg crc32c; timeout 40; ping-int 5; ping-timeout 20; connect-int 5; }\n")
-	text.WriteString("  disk { fencing resource-and-stonith; on-io-error detach; c-plan-ahead 0; resync-rate 100M; }\n")
+	// Without c-min-rate, a half is brought up to date at 250 KB/s while the other one is written to. The two rates before
+	// it do not always count: a node that links up without its disk sends DRBD's defaults for them, and the other takes those.
+	text.WriteString("  disk { fencing resource-and-stonith; on-io-error detach; c-plan-ahead 0; resync-rate 100M; c-min-rate 40M; }\n")
 	for _, half := range m.Spec.Halves {
 		on := "/dev/null" // the other node's name for its disk is its own affair
 		if half.Node == node {

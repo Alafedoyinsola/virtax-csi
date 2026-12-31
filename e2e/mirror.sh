@@ -22,7 +22,7 @@ more() {
   echo "-- the mirrors"; kube get mirrors -o json | jq -c '.items[] | .spec, .status'
   kube -n virtax-csi logs -l app=virtax-csi-node -c driver --prefix --tail=60 | grep -v 'Feature gate'; kube get nodes -o json | jq -c '.items[] | [.metadata.name, .spec.taints, .status.volumesInUse]'
   local n; for n in 2 3; do
-    echo "-- node-$n"; limit=20 ask $n "cat /proc/drbd /sys/module/drbd/parameters/usermode_helper; ls -l /var/lib/kubelet/plugins/csi.virtax.dev; dmesg | grep -iE 'drbd|error' | tail -n 90; journalctl --no-pager -u k3s-agent -n 25 | cut -c1-250"
+    echo "-- node-$n"; limit=20 ask $n "cat /proc/drbd /sys/module/drbd/parameters/usermode_helper; drbdsetup show; ls -l /var/lib/kubelet/plugins/csi.virtax.dev; dmesg | grep -iE 'drbd|error' | tail -n 90; journalctl --no-pager -u k3s-agent -n 25 | cut -c1-250"
   done
 }
 
@@ -35,7 +35,8 @@ image_in() {
   system=$(vx disk create 6G --name system --json | id); vx disk wait "$system" >/dev/null
   vx machine plug "$client" block system "$system" >/dev/null; within 20 dev "$client" system; to=$(dev "$client" system)
   limit=300; zstd -q -1 -T0 -c "$dir/node.raw" | inside --input -- sh -c "blkdiscard -f -z $to && zstd -dcq | dd of=$to bs=4M iflag=fullblock conv=sparse,fsync 2>/dev/null" || give_up "The nodes' image is in" "it is not"; limit=60
-  vx machine unplug "$client" system >/dev/null; within 20 gone "$client" system
+  vx machine unplug "$client" system >/dev/null || give_up "The nodes' image is let go" "virtax refuses"
+  within 20 gone "$client" system || give_up "The nodes' image is let go" "the machine still has it"
   inside --input -- sh -c 'mkdir -p /root/.ssh; cat > /root/.ssh/key; chmod 600 /root/.ssh/key' < "$dir/key"
   inside --input -- sh -c 'cat > /root/.ssh/config' <<'C'
 Host node-2
@@ -54,7 +55,7 @@ Host *
   ServerAliveCountMax 4
 C
   # Its server first writes the rest of it to the pool, and until then it can be neither copied nor plugged in elsewhere.
-  for n in 2 3; do within 150 copies $n || give_up "The disks to start from" "$(cat /tmp/why)"; done
+  for n in 2 3; do within 150 copies $n || { vx disk get "$system"; vx machine get "$client"; give_up "The disks to start from" "$(cat /tmp/why)"; }; done
   note "The nodes' image is in" "$((($(now) - t) / 1000)) s"
 }
 copies() { local d; d=$(vx disk copy "$system" --name "node-$1-boot" --json 2>/tmp/why | id) && [[ $d = dsk_* ]] && echo "$d" > "/tmp/node-$1-boot"; }
@@ -111,6 +112,10 @@ kernel() { # node: errors that nobody asks for would make the rest worthless
 tainted() { kube get node "node-$1" -o 'jsonpath={.spec.taints[*].key}' | grep -q csi.virtax.dev/out-of-date; }
 in_use_nowhere_else() { is "$1: who has everything" "$2" "$(alone)"; is "$1: the volume is in use on" "$2" "$(status .status.primary)"; }
 healed() { whole && ! tainted "$1"; }
+recent() { # DRBD copies again, after a hard stop, all that was written to lately: up to 1237 areas of 4 MiB
+  note "Areas of 4 MiB that count as written to lately" "$(ask 2 'p=/sys/module/drbd/parameters/proc_details; echo 1 > $p; grep -o "act_log: used:[0-9/]*" /proc/drbd; echo 0 > $p')"
+}
+speed() { note "How fast it was copied" "$(ask "$1" "dmesg | grep -oE 'will sync [0-9]+ KB|Resync done .*' | tail -n 2 | tr '\n' ' '")"; }
 same() { # when: DRBD compares every block of the one with the other's
   local n differ compared; n=$(status .spec.number)
   ask 2 "drbdsetup verify $n" >/dev/null; sleep 2
@@ -133,6 +138,7 @@ if [ "$part" = second ]; then
   is "The database is on" node-2 "$(where)"
   pod() { kube get pod db-0 -o 'jsonpath={.metadata.uid} on {.spec.nodeName}, restarts: {.status.containerStatuses[0].restartCount}'; }
   say "the disk under the database fails"
+  recent
   # As DRBD does by itself when a write is refused: it lets go of the disk, and works through the other half.
   was=$(pod) before=$(written) t=$(now); ask 2 "drbdsetup detach $(status .spec.number) --force && echo yes" | grep -q yes || give_up "Its disk is taken away" "it is not"
   copied() { ask 2 dmesg | awk '/Failed -> Diskless/ { gone = 1 } gone && /Resync done/ { back = 1 } END { exit !back }'; }
@@ -140,7 +146,7 @@ if [ "$part" = second ]; then
   within 180 mended && pass "It has its disk again, with everything" "after $((($(now) - t) / 1000)) s" || give_up "It has its disk again, with everything" "it has not"
   within 30 beyond $((before + 50)) && pass "The database went on" "$(($(written) - before)) rows since" || give_up "The database went on" "it did not"
   is "The pod was never restarted" "$was" "$(pod)"
-  same "after its disk failed"; intact "After its disk failed"
+  speed 2; same "after its disk failed"; intact "After its disk failed"
 
   say "the server with the second half loses its power"
   was=$(pod) before=$(written); power_off || give_up "The server is dead" "it is not"
@@ -183,7 +189,7 @@ missing=$(comm -23 /tmp/own /tmp/there | wc -l)
 
 say "the old half is brought up to date"
 within 180 healed 3 && pass "Both halves have everything again, and pods may go to the node" "$((($(now) - t) / 1000)) s after the server was back" || give_up "Both halves have everything again" "they do not"
-same "after the cut"
+speed 3; same "after the cut"
 intact "Both halves"; kernel 2
 
 survive "The other node's machine is killed" 2 vx machine stop "${node[2]}" --force
