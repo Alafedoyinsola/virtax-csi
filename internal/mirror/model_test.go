@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -324,7 +325,10 @@ func (k kernel) Do(ctx context.Context, m *mirror.Mirror, verb string, options .
 		s.alone = false
 		k.meet()
 	case "new-current-uuid":
-		if k.link != "Connected" || len(s.data) > 0 || len(s.history) > 0 {
+		if k.link != "Connected" {
+			return errors.New("it needs the other one")
+		}
+		if len(s.data)+len(s.history) > 0 {
 			k.t.Fatalf("two halves are joined that are not both blank\n%s", strings.Join(k.log, "\n"))
 		}
 		for _, one := range k.sides {
@@ -623,37 +627,51 @@ func quiet(t *testing.T) {
 
 func TestNoConfirmedWriteIsEverMissing(t *testing.T) {
 	quiet(t)
-	alone, writes := 0, 0
-	for seed := range uint64(4000) {
-		w := newModel(t, seed)
-		for range 150 {
-			w.step(false)
-			if w.lost != "" {
-				w.fatal(seed, w.lost)
-			}
+	const parts = 8
+	var alone, writes atomic.Int64
+	t.Run("part", func(t *testing.T) {
+		for part := range uint64(parts) {
+			t.Run(fmt.Sprint(part), func(t *testing.T) {
+				t.Parallel()
+				for seed := part; seed < 4000; seed += parts {
+					a, n := play(t, seed)
+					alone.Add(a)
+					writes.Add(n)
+				}
+			})
 		}
-		// Everything works again: then the volume must be whole and in use before long, whatever happened.
-		w.mend()
-		for range 60 {
-			w.step(true)
-		}
-		m := w.mirror()
+	})
+	t.Logf("%d writes confirmed, a half went on alone %d times", writes.Load(), alone.Load())
+	if !t.Failed() && (alone.Load() < 4000 || writes.Load() < 100000) {
+		t.Fatal("hardly anything happened")
+	}
+}
+
+// play gives how often a half went on alone, and how many writes were confirmed.
+func play(t *testing.T, seed uint64) (alone, writes int64) {
+	w := newModel(t, seed)
+	for range 150 {
+		w.step(false)
 		if w.lost != "" {
 			w.fatal(seed, w.lost)
 		}
-		if !m.Status.Made || m.Status.Alone != "" || w.link != "Connected" || w.open != w.pod || w.pod.held {
-			w.fatal(seed, "it did not recover")
-		}
-		if !slices.Equal(w.sides[0].data, w.sides[1].data) {
-			w.fatal(seed, "the halves are not the same")
-		}
-		alone += int(m.Status.Asked)
-		writes += len(w.acked)
 	}
-	t.Logf("%d writes confirmed, a half went on alone %d times", writes, alone)
-	if alone < 4000 || writes < 100000 {
-		t.Fatal("hardly anything happened")
+	// Everything works again: then the volume must be whole and in use before long, whatever happened.
+	w.mend()
+	for range 60 {
+		w.step(true)
 	}
+	m := w.mirror()
+	if w.lost != "" {
+		w.fatal(seed, w.lost)
+	}
+	if !m.Status.Made || m.Status.Alone != "" || w.link != "Connected" || w.open != w.pod || w.pod.held {
+		w.fatal(seed, "it did not recover")
+	}
+	if !slices.Equal(w.sides[0].data, w.sides[1].data) {
+		w.fatal(seed, "the halves are not the same")
+	}
+	return m.Status.Asked, int64(len(w.acked))
 }
 
 // The model must be able to find a loss, or it proves nothing. Here Kubernetes takes updates that it has to refuse.
